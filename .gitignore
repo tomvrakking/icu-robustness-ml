@@ -218,3 +218,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# macOS
+.DS_Store
+
+# Clinical data
+data/
+*.csv
+*.parquet
+*.db
+*.sqlite
+
+# Secrets
+.env
+
+# Model checkpoints
+checkpoints/
+*.pt
+*.pth
