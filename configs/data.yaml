@@ -1,0 +1,89 @@
+# Study design for the hourly ICU dataset (MIMIC-IV v2.2 item ids).
+# Changing this file + rerunning src.data.build_dataset gives a new dataset;
+# a copy of the config is saved next to the outputs.
+# Items marked TO CONFIRM are open questions for Tilman / Farhad.
+
+timing:
+  pre_icu_hours: 24            # keep lab results available up to 24 h before ICU admission
+  lab_time_column: storetime   # result available (safe) vs charttime (sample drawn -> leakage)
+  chart_time_column: charttime
+  first_prediction_hour: 4     # predict every hour from hour 4 ...
+  max_prediction_hour: null    # ... until ICU discharge, or cap e.g. 72 (first 3 days). TO CONFIRM
+
+cohort:
+  min_age: 18
+  first_stay_only: false            # TO CONFIRM (split is by patient either way)
+  exclude_first_careunits: []       # e.g. ["Cardiac Vascular Intensive Care Unit (CVICU)"]. TO CONFIRM
+  exclude_vaso_before_hour: null    # e.g. 4: drop stays already on vasopressors at admission. TO CONFIRM
+
+# Time-varying inputs. range = plausible values; anything outside is a recording error
+# and is dropped BEFORE corruption, so the clean table is clean.
+chart_variables:
+  heart_rate:  {itemids: [220045],         range: [0, 300]}
+  sbp:         {itemids: [220179, 220050], range: [0, 300]}   # non-invasive + arterial
+  dbp:         {itemids: [220180, 220051], range: [0, 200]}
+  map:         {itemids: [220181, 220052], range: [0, 250]}
+  resp_rate:   {itemids: [220210, 224690], range: [0, 80]}
+  spo2:        {itemids: [220277],         range: [1, 100]}
+  temperature: {itemids: [223762, 223761], range: [25, 45]}   # °F item converted to °C
+  gcs_eye:     {itemids: [220739],         range: [1, 4]}
+  gcs_verbal:  {itemids: [223900],         range: [1, 5]}
+  gcs_motor:   {itemids: [223901],         range: [1, 6]}
+fahrenheit_itemids: [223761]
+
+lab_variables:
+  lactate:     {itemids: [50813, 52442, 53154], range: [0, 30]}
+  creatinine:  {itemids: [50912], range: [0, 25]}
+  bun:         {itemids: [51006], range: [0, 300]}
+  potassium:   {itemids: [50971], range: [1, 12]}
+  sodium:      {itemids: [50983], range: [90, 200]}
+  bicarbonate: {itemids: [50882], range: [0, 60]}
+  glucose:     {itemids: [50931], range: [1, 2000]}
+  wbc:         {itemids: [51301], range: [0, 500]}
+  hemoglobin:  {itemids: [51222], range: [1, 25]}
+  platelets:   {itemids: [51265], range: [1, 2000]}
+  bilirubin:   {itemids: [50885], range: [0, 80]}
+
+# Variables computed from others after hourly binning (components are then removed).
+derived:
+  gcs: {sum_of: [gcs_eye, gcs_verbal, gcs_motor]}
+
+static_variables: [age, sex_male]
+
+# Treatments are deliberately NOT inputs for now. They reflect clinicians' decisions
+# and can act as shortcuts (e.g. fluid boluses right before vasopressors, care being
+# withdrawn before death), while this project is about physiological data.
+# The code supports them for a possible separate experiment: uncomment and rebuild.
+#   kind: active -> 1 in every hour the treatment is running, else 0
+#   kind: amount -> total amount started in that hour (e.g. mL of fluid), else 0
+# Treatment columns are never corrupted by default (they are not measurements).
+treatment_variables: {}
+#  ventilation: {table: procedureevents, itemids: [225792, 225794], kind: active}  # invasive + non-invasive
+#  sedation:    {table: inputevents, itemids: [222168, 221668, 225150], kind: active}  # propofol, midazolam, dexmedetomidine
+#  fluids_ml:   {table: inputevents, itemids: [225158, 225828, 225159, 225823, 220949], kind: amount}  # crystalloids
+
+# Variables that are measured / fail together. Used by the corruption functions,
+# e.g. drop_variables(["blood_pressure"]) removes sbp, dbp and map at once.
+variable_groups:
+  blood_pressure: [sbp, dbp, map]
+  monitor: [heart_rate, sbp, dbp, map, resp_rate, spo2]       # bedside monitor
+  chemistry_panel: [creatinine, bun, potassium, sodium, bicarbonate, glucose]
+  blood_count: [wbc, hemoglobin, platelets]
+  manual_entries: [temperature, gcs]                         # typed in by nurses
+
+# Prediction targets. Label columns are named <outcome>_<horizon>h.
+# `event` picks a function in src/data/events.py that returns the event time per stay;
+# to add an outcome (e.g. cardiac arrest), add an entry here (+ a function if needed).
+outcomes:
+  vaso:
+    event: first_input         # first inputevents row with one of these items. TO CONFIRM drug list
+    itemids: [221906, 221289, 229617, 221749, 222315, 221662]  # norepi, epi (x2), phenylephrine, vasopressin, dopamine
+    horizons: [4, 12]
+  mortality:
+    event: death               # in-hospital death (admissions.deathtime). TO CONFIRM
+    horizons: [24]
+
+# Patient-level split: a patient's stays are all in the same group.
+split:
+  fractions: {train: 0.70, val: 0.15, test: 0.15}
+  seed: 0

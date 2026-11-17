@@ -223,7 +223,7 @@ __marimo__/
 .DS_Store
 
 # Clinical data
-data/
+/data/
 *.csv
 *.parquet
 *.db
