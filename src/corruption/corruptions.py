@@ -254,7 +254,6 @@ def sensor_detach(df, hours: int, variables=("spo2", "heart_rate"), mode: str = 
         raise ValueError("mode must be 'floor' or 'freeze'")
     c = _cfg(cfg)
     out, variables, mask, cfg = _prep(df, list(variables), [], cfg)
-    ranges = {**c.chart_variables, **c.lab_variables}
     rng = np.random.default_rng(seed)
     for _, rows in _icu_stays(out):
         hit_stay = rng.random() < frac_stays
@@ -267,9 +266,10 @@ def sensor_detach(df, hours: int, variables=("spo2", "heart_rate"), mode: str = 
             if len(obs) == 0:
                 continue
             if mode == "floor":
-                if v not in ranges:
+                rng_v = c.spec(v).get("range")
+                if rng_v is None:
                     raise KeyError(f"no plausible range for {v}")
-                new = ranges[v]["range"][0]
+                new = rng_v[0]
             else:
                 prev = out[v].to_numpy()[before]
                 prev = prev[~np.isnan(prev)]
@@ -337,6 +337,61 @@ def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int =
     out.loc[hit, variable] = convert[variable](out.loc[hit, variable])
     mask[variable] = hit
     return _result(out, mask, "unit_error", frac_stays=frac_stays, seed=seed, variable=variable)
+
+
+# ---------------------------------------------------------------------------
+# Keep flags that are built from readings consistent with the damaged readings
+# ---------------------------------------------------------------------------
+def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> CorruptionResult:
+    """Inputs with `depends_on` in the config (e.g. arterial_line <- blood_pressure readings,
+    gcs_verbal_unscorable <- gcs) are updated where the corruption removed the readings they
+    are based on: a flag is kept only if a reading remains in the last `hold_hours` hours.
+    Lost flags become 0 (flag kinds) or NaN (others); the change is added to the mask."""
+    out = res.data
+    before = before.sort_values(["stay_id", "hour"]).reset_index(drop=True)
+    for var in [c for c in out.columns if c not in ("stay_id", "hour")]:
+        try:
+            spec = cfg.spec(var)
+        except KeyError:
+            continue
+        deps = [d for d in cfg.resolve(spec.get("depends_on", [])) if d in out.columns]
+        if not deps:
+            continue
+        hold = int(spec.get("hold_hours", 1))
+
+        def recent(df):
+            seen = df[deps].notna().any(axis=1).astype(float)
+            return seen.groupby(df["stay_id"]).transform(
+                lambda x: x.rolling(hold, min_periods=1).max()).astype(bool).to_numpy()
+        lost = recent(before) & ~recent(out) & out[var].notna().to_numpy()
+        if spec.get("kind") in ("charted_flag", "active"):
+            lost &= out[var].to_numpy() != 0
+            new_value = 0.0
+        else:
+            new_value = np.nan
+        if lost.any():
+            out[var] = out[var].astype(np.float64)
+            out.loc[lost, var] = new_value
+            if var not in res.mask:
+                res.mask[var] = False
+            res.mask[var] = res.mask[var].to_numpy() | lost
+    return res
+
+
+def _synced(fn):
+    """Wrap a corruption so flags built from readings follow the damaged readings."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(df, *args, cfg=None, **kwargs):
+        res = fn(df, *args, cfg=cfg, **kwargs)
+        return sync_flags(df, res, _cfg(cfg))
+    return wrapper
+
+
+for _name in ["random_missing", "panel_missing", "block_missing", "drop_variables", "drop_variable",
+              "gaussian_noise", "spikes", "drift", "sensor_detach", "entry_error", "unit_error"]:
+    globals()[_name] = _synced(globals()[_name])
 
 
 # ---------------------------------------------------------------------------

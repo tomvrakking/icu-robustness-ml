@@ -11,7 +11,7 @@ CFG = load_data_config()
 
 def synthetic_hourly(n_stays=20, n_hours=48, seed=0):
     rng = np.random.default_rng(seed)
-    pre = CFG.timing["pre_icu_hours"]
+    pre = 24
     rows = [(s, hr) for s in range(n_stays) for hr in range(-pre, n_hours)]
     df = pd.DataFrame(rows, columns=["stay_id", "hour"])
     for v in CFG.dynamic_variables:
@@ -19,6 +19,11 @@ def synthetic_hourly(n_stays=20, n_hours=48, seed=0):
         x[rng.random(len(df)) < (0.9 if v in CFG.labs else 0.1)] = np.nan
         df[v] = x.astype(np.float32)
     df.loc[df.hour < 0, CFG.vitals] = np.nan
+    # flags built from readings: realistic 0/1 values
+    df["arterial_line"] = np.where(df.hour >= 0, df["sbp"].notna().astype(np.float32), np.nan)
+    df["gcs_verbal_unscorable"] = np.where(df["gcs"].notna(), (rng.random(len(df)) < 0.3) * 1.0, np.nan)
+    df["code_status"] = np.nan
+    df["inotropes"] = np.where(df.hour >= 0, 0.0, np.nan)
     return df
 
 
@@ -53,7 +58,7 @@ def test_same_seed_same_result_regardless_of_row_order(hourly):
 
 def test_groups_and_together(hourly):
     res = C.drop_variables(hourly, ["blood_pressure"])
-    assert list(res.mask.columns) == ["sbp", "dbp", "map"] and res.data[["sbp", "dbp", "map"]].isna().all().all()
+    assert list(res.mask.columns[:3]) == ["sbp", "dbp", "map"] and res.data[["sbp", "dbp", "map"]].isna().all().all()
     res = C.random_missing(hourly, frac=0.4, variables=["blood_pressure"], together=["blood_pressure"])
     both = hourly.sbp.notna() & hourly.dbp.notna()
     assert (res.mask.sbp[both] == res.mask.dbp[both]).all()
@@ -69,10 +74,36 @@ def test_panel_missing_removes_whole_panel(hourly):
 
 def test_block_missing_monitor_only_and_contiguous(hourly):
     res = C.block_missing(hourly, hours=6, seed=0)
-    assert set(res.mask.columns) == set(CFG.resolve(["monitor"]))
+    assert set(res.mask.columns) - {"arterial_line"} == set(CFG.resolve(["monitor"]))
     hit = res.data[res.mask.heart_rate]
     for _, g in hit.groupby("stay_id"):
         assert g.hour.min() >= 0 and g.hour.max() - g.hour.min() < 6
+
+
+def test_flags_follow_removed_readings(hourly):
+    """Arterial line is built from BP readings: when the BP readings are removed, the flag goes
+    to 0 (after the 4 h hold); the GCS 'tube' flag goes to NaN when GCS is removed."""
+    res = C.drop_variables(hourly, ["blood_pressure"])
+    icu = res.data.hour >= 0
+    assert (res.data.loc[icu, "arterial_line"] == 0).all()
+    assert res.mask["arterial_line"].sum() == (sorted_(hourly).arterial_line == 1).sum()
+    res = C.drop_variables(hourly, ["gcs"])
+    assert res.data["gcs_verbal_unscorable"].isna().all()
+    # untouched readings -> flags unchanged
+    res = C.random_missing(hourly, frac=0.3, variables=["lactate"], seed=0)
+    pd.testing.assert_series_equal(res.data.arterial_line, sorted_(hourly).arterial_line.astype(float),
+                                   check_dtype=False)
+
+
+def test_block_missing_turns_arterial_line_off_after_hold(hourly):
+    res = C.block_missing(hourly, hours=10, variables=["blood_pressure"], seed=0)
+    d = res.data.set_index(["stay_id", "hour"])
+    for sid, g in res.data[res.mask["sbp"]].groupby("stay_id"):
+        start, end = g.hour.min(), g.hour.max()
+        if end - start >= 9:
+            # still 1 for the first hours (readings within the 4 h hold), 0 afterwards
+            assert d.loc[(sid, start + 6), "arterial_line"] == 0
+            break
 
 
 # ---------------------------------------------------------------- sensor artefacts
@@ -99,7 +130,7 @@ def test_sensor_detach(hourly, mode):
     changed = res.data.spo2[res.mask.spo2]
     assert len(changed) > 0 and res.data.spo2.notna().sum() == hourly.spo2.notna().sum()
     if mode == "floor":
-        assert (changed == CFG.chart_variables["spo2"]["range"][0]).all()
+        assert (changed == CFG.spec("spo2")["range"][0]).all()
 
 
 # ---------------------------------------------------------------- entry errors
