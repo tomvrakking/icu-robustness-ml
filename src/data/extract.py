@@ -71,10 +71,17 @@ def _in_range(values: pd.Series, spec: dict) -> pd.Series:
 # ---------------------------------------------------------------------------
 # Cohort / stays
 # ---------------------------------------------------------------------------
-def load_stays(mimic_dir: Path, cfg: DataConfig) -> pd.DataFrame:
-    """One row per ICU stay: times, static inputs and event hour of each outcome."""
+def load_base_stays(mimic_dir: Path, cfg: DataConfig, sample_patients: int = None,
+                    seed: int = 0) -> pd.DataFrame:
+    """One row per ICU stay from the three small tables (no event files needed).
+    sample_patients: keep only this many random patients (all their stays), for a trial run."""
     mimic_dir = Path(mimic_dir)
     stays = pd.read_csv(mimic_dir / "icu/icustays.csv.gz", parse_dates=["intime", "outtime"])
+    if sample_patients is not None:
+        pats = np.sort(stays["subject_id"].unique())
+        if sample_patients < len(pats):
+            pats = np.random.default_rng(seed).choice(pats, sample_patients, replace=False)
+        stays = stays[stays["subject_id"].isin(pats)].reset_index(drop=True)
     pats = pd.read_csv(mimic_dir / "hosp/patients.csv.gz",
                        usecols=["subject_id", "gender", "anchor_age", "anchor_year"])
     adm = pd.read_csv(mimic_dir / "hosp/admissions.csv.gz",
@@ -88,15 +95,25 @@ def load_stays(mimic_dir: Path, cfg: DataConfig) -> pd.DataFrame:
     stays["los_hours"] = (stays["outtime"] - stays["intime"]) / pd.Timedelta(hours=1)
     stays["first_stay"] = stays.groupby("subject_id")["intime"].rank(method="first") == 1
     stays["pre_icu_hours"] = history_hours(stays, cfg)
-    stays = stays.reset_index(drop=True)
-    stays = stays.merge(load_static_chart(mimic_dir, stays, cfg), on="stay_id", how="left")
-    stays = pd.concat([stays, compute_event_hours(mimic_dir, stays, cfg.outcomes)], axis=1)
+    return stays.sort_values("stay_id").reset_index(drop=True)
 
+
+def add_events(event_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
+    """Add static charted inputs and the event hour of each outcome."""
+    stays = stays.reset_index(drop=True)
+    stays = stays.merge(load_static_chart(event_dir, stays, cfg), on="stay_id", how="left")
+    stays = pd.concat([stays, compute_event_hours(event_dir, stays, cfg.outcomes)], axis=1)
     cols = ["subject_id", "hadm_id", "stay_id", "intime", "outtime", "los_hours",
             "pre_icu_hours", "first_stay",
             *[c for c in cfg.static_variables if c not in ("first_careunit",)], "first_careunit",
             *[f"{o}_event_hour" for o in cfg.outcomes]]
     return stays[cols].sort_values("stay_id").reset_index(drop=True)
+
+
+def load_stays(mimic_dir: Path, cfg: DataConfig, sample_patients: int = None,
+               seed: int = 0) -> pd.DataFrame:
+    """One row per ICU stay: times, static inputs and event hour of each outcome."""
+    return add_events(mimic_dir, load_base_stays(mimic_dir, cfg, sample_patients, seed), cfg)
 
 
 def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
@@ -108,7 +125,7 @@ def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> 
     item2var = {i: n for n, s in specs.items() for i in s["itemids"]}
     ce = read_filtered(Path(mimic_dir) / "icu/chartevents.csv.gz",
                        ["stay_id", "charttime", "storetime", "itemid", "valuenum"], set(item2var),
-                       ["charttime", "storetime"])
+                       ["charttime", "storetime"], ids=("stay_id", stays["stay_id"]))
     ce["variable"] = ce["itemid"].map(item2var)
     ce["avail"] = available_time(ce, cfg)
     if cfg.timing.get("time_basis", "entered") == "entered":
@@ -118,7 +135,7 @@ def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> 
         ce = ce[ce["avail"] < ce["stay_id"].map(first)]
     for name, spec in specs.items():
         x = ce[(ce["variable"] == name) & ce["valuenum"].notna()]
-        x = x[_in_range(x["valuenum"], spec)].sort_values("avail")
+        x = x[_in_range(x["valuenum"], spec)].sort_values("avail", kind="stable")
         out = out.merge(x.groupby("stay_id")["valuenum"].first().rename(name), on="stay_id",
                         how="left")
     return out
@@ -173,7 +190,7 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
                                                     for i in s["components"]["verbal"]}
     ce = read_filtered(Path(mimic_dir) / "icu/chartevents.csv.gz",
                        ["stay_id", "charttime", "storetime", "itemid", "value", "valuenum"], items,
-                       ["charttime", "storetime"],
+                       ["charttime", "storetime"], ids=("stay_id", stays["stay_id"]),
                        # keep the text column only where it is needed (memory on full MIMIC)
                        transform=lambda c: c.assign(value=c["value"].where(c["itemid"].isin(text_items))))
     ce["avail"] = available_time(ce, cfg)
@@ -212,7 +229,7 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
         elif kind == "text_map":
             x = ce[ce["itemid"].isin(spec["itemids"])].copy()
             x["valuenum"] = x["value"].map(spec["mapping"])
-            x = x.dropna(subset=["valuenum"]).sort_values(tcol)
+            x = x.dropna(subset=["valuenum"]).sort_values(tcol, kind="stable")
             v = x.groupby(["stay_id", "hour"])["valuenum"].last()  # last status in the hour
             parts.append(v.reset_index().assign(variable=name))
         elif kind == "charted_flag":
@@ -248,7 +265,7 @@ def load_labs(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig
     item2var = {i: n for n, s in specs.items() for i in s["itemids"]}
     le = read_filtered(Path(mimic_dir) / "hosp/labevents.csv.gz",
                        ["subject_id", "itemid", "charttime", "storetime", "valuenum"],
-                       set(item2var), ["charttime", "storetime"])
+                       set(item2var), ["charttime", "storetime"], ids=("subject_id", stays["subject_id"]))
     le = le.dropna(subset=["valuenum"])
     le["avail"] = available_time(le, cfg)  # entered = result stored; happened = sample drawn
     le["variable"] = le["itemid"].map(item2var)
@@ -268,7 +285,7 @@ def load_labs(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig
 def _read_outputs(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig, itemids=None):
     oe = read_filtered(Path(mimic_dir) / "icu/outputevents.csv.gz",
                        ["stay_id", "charttime", "storetime", "itemid", "value"], itemids,
-                       ["charttime", "storetime"])
+                       ["charttime", "storetime"], ids=("stay_id", stays["stay_id"]))
     oe["avail"] = available_time(oe, cfg)
     return _icu_window(oe.dropna(subset=["value"]), "avail", stays)
 
@@ -298,7 +315,7 @@ def _read_intervals(mimic_dir: Path, table: str, stays: pd.DataFrame, cols: list
     tr = read_filtered(Path(mimic_dir) / f"icu/{table}.csv.gz",
                        ["stay_id", "starttime", "endtime", "storetime", "itemid",
                         "statusdescription", *cols], itemids, ["starttime", "endtime", "storetime"],
-                       where=where)
+                       where=where, ids=("stay_id", stays["stay_id"]))
     tr = tr[tr["statusdescription"] != "Rewritten"]
     return tr.merge(stays[["stay_id", "intime"]], on="stay_id", how="inner")
 

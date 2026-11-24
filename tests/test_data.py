@@ -284,3 +284,91 @@ def test_new_outcome_is_one_config_entry(mimic):
     cfg = DataConfig(raw)
     _, _, lab = build(mimic, cfg)
     assert "phenylephrine_6h" in lab.columns and cfg.label_columns[-1] == "phenylephrine_6h"
+
+
+def test_patient_sample_gives_the_same_rows_as_the_full_build(mimic):
+    cfg = load_data_config()
+    _, full, _ = build(mimic, cfg)
+    stays = load_stays(mimic, cfg, sample_patients=1, seed=0)
+    assert stays["subject_id"].nunique() == 1
+    part = build_hourly(mimic, apply_cohort(stays, cfg)[0], cfg)
+    want = full[full["stay_id"].isin(stays["stay_id"])].reset_index(drop=True)
+    pd.testing.assert_frame_equal(part, want)
+    assert len(load_stays(mimic, cfg, sample_patients=99)) == 2
+
+
+# ------------------------------------------------------------- full-data build
+def test_batched_build_equals_direct_build_and_cache_is_reused(mimic, tmp_path, capsys):
+    from src.data.build_dataset import build as build_all
+    cfg = load_data_config()
+    stays, hourly, labels = build(mimic, cfg)
+    for n, batch in enumerate([1, 2, 50]):
+        out = tmp_path / f"o{n}"
+        build_all(mimic, out, cfg, batch_stays=batch)
+        pd.testing.assert_frame_equal(pd.read_parquet(out / "hourly.parquet"), hourly)
+        pd.testing.assert_frame_equal(pd.read_parquet(out / "labels.parquet"), labels)
+        pd.testing.assert_frame_equal(pd.read_parquet(out / "stays.parquet"), stays, check_dtype=False)
+        assert not (out / "_events").exists() and not list(out.glob("*.tmp"))
+    cache = tmp_path / "cache"
+    build_all(mimic, tmp_path / "a", cfg, cache=cache)
+    capsys.readouterr()
+    no_treat = cfg.with_groups(disable=["treatments"])
+    build_all(mimic, tmp_path / "b", no_treat, cache=cache)      # other variant, same cache
+    assert "reused" in capsys.readouterr().out
+    direct = build(mimic, no_treat)[1]
+    pd.testing.assert_frame_equal(pd.read_parquet(tmp_path / "b/hourly.parquet"), direct)
+    build_all(mimic, tmp_path / "c", cfg, cache=cache, sample_patients=1)  # other stays: rebuilt
+    assert "reused" not in capsys.readouterr().out
+
+
+def test_labs_reach_every_stay_of_a_patient_across_batches(mimic, tmp_path):
+    from src.data.partition import partition
+    stays = load_stays(mimic, load_data_config()).assign(subject_id=1)
+    dirs = partition(mimic, stays, load_data_config(), tmp_path / "c", 1, log=lambda m: None)
+    n = [len(pd.read_parquet(d / "hosp/labevents.parquet")) for d in dirs]
+    assert len(n) == 2 and n[0] == n[1] > 0
+
+
+def test_truncated_file_is_detected_and_never_looks_finished(mimic, tmp_path):
+    from src.data.build_dataset import build as build_all
+    from src.data.check_raw import check_files
+    import hashlib
+    f = mimic / "hosp/labevents.csv.gz"
+    lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} {p.relative_to(mimic)}"
+             for p in mimic.rglob("*.gz")]
+    pd.DataFrame({"itemid": [1], "label": ["x"]}).to_csv(mimic / "hosp/d_labitems.csv.gz")
+    f.write_bytes(f.read_bytes()[:-40])
+    (mimic / "SHA256SUMS.txt").write_text("\n".join(lines))
+    assert any("labevents" in p and "incomplete" in p for p in check_files(mimic))
+    with pytest.raises(Exception):
+        build_all(mimic, tmp_path / "o", load_data_config())
+    assert not (tmp_path / "o/hourly.parquet").exists()
+
+
+def test_cache_never_deletes_a_folder_it_did_not_make(mimic, tmp_path):
+    from src.data.partition import partition
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine/keep.txt").write_text("x")
+    cfg = load_data_config()
+    with pytest.raises(ValueError):
+        partition(mimic, load_stays(mimic, cfg), cfg, tmp_path / "mine", 2)
+    assert (tmp_path / "mine/keep.txt").exists()
+
+
+def test_crash_report_hides_data_values():
+    from src.run_all import safe_error
+    try:
+        raise ValueError("stay 12345 has heart rate 87")
+    except ValueError as e:
+        msg = safe_error(e)
+    assert "12345" not in msg and "ValueError" in msg and "test_data.py" in msg
+
+
+def test_stay_without_end_time_is_left_out(mimic, tmp_path):
+    from src.data.build_dataset import build as build_all
+    p = mimic / "icu/icustays.csv.gz"
+    s = pd.read_csv(p)
+    s.loc[1, "outtime"] = None
+    s.to_csv(p, index=False)
+    build_all(mimic, tmp_path / "o", load_data_config())
+    assert pd.read_parquet(tmp_path / "o/stays.parquet")["stay_id"].tolist() == [100]

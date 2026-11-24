@@ -5,8 +5,8 @@ It shows the WHOLE stay, including what happens after each prediction time,
 so it is for exploration only, never a model input.
 
     python -m src.visualization.patient_timeline \
-        --mimic-dir data/raw/mimic-iv-clinical-database-demo-2.2 \
-        --data data/processed/demo --sample 3 --with-event vaso
+        --mimic-dir data/raw/mimiciv/3.1 \
+        --data data/processed/full --sample 3 --with-event vaso
 
     ... --stay-id 30000000 --stay-id 30000001      # specific stays
 

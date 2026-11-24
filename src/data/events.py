@@ -35,7 +35,7 @@ def first_input(mimic_dir: Path, stays: pd.DataFrame, itemids, **_) -> pd.Series
     """First start of any of `itemids` in icu/inputevents (amount > 0, not rewritten)."""
     ie = read_filtered(Path(mimic_dir) / "icu/inputevents.csv.gz",
                        ["stay_id", "starttime", "itemid", "amount", "statusdescription"],
-                       set(itemids), ["starttime"])
+                       set(itemids), ["starttime"], ids=("stay_id", stays["stay_id"]))
     ie = ie[(ie["amount"] > 0) & (ie["statusdescription"] != "Rewritten")]
     return _hours(ie.groupby("stay_id")["starttime"].min(), stays)
 
