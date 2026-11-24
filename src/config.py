@@ -24,10 +24,6 @@ class DataConfig:
         return self.raw["timing"]
 
     @property
-    def features(self) -> dict:
-        return self.raw.get("features", {})
-
-    @property
     def cohort(self) -> dict:
         return self.raw["cohort"]
 

@@ -18,11 +18,6 @@ timing:
   first_prediction_hour: 4     # predict every hour from hour 4 ...
   max_prediction_hour: null    # ... until ICU discharge, or cap e.g. 72 (first 3 days). TO CONFIRM
 
-# Used by the input-window step (week 2).
-features:
-  input_window_hours: null       # hours of history per prediction; null = everything since history_start
-  measurement_indicators: true   # per variable: measured in this hour? + hours since last measurement
-
 cohort:
   min_age: 18
   first_stay_only: false            # TO CONFIRM (split is by patient either way)

@@ -1,0 +1,47 @@
+# Settings of the summary-feature models (logistic regression, LightGBM, EBM).
+# The settings used are saved next to the results.
+
+seed: 0
+
+# One row per prediction time T, computed only from hours before T (bins h < T).
+features:
+  window_hours: 24       # recent window; null = no recent-window features
+  full_history: true     # also summarise everything since hospital arrival
+  window_stats: [mean, min, max, count, delta]   # delta = latest minus earliest value in the window
+  history_stats: [mean, min, max]
+  indicators: true       # hours since last measurement (and `count` above)
+  # The latest value is always included. With full_history: false it must fall in the window.
+
+training:
+  max_train_rows: 2000000   # random cap per task, keeps the event rate; null = all rows
+  max_tuning_rows: 300000   # validation rows used for early stopping / hyperparameters; scoring uses all
+  chunk_stays: 2000         # stays processed at a time (memory)
+
+# Hyperparameters in a list are chosen on the validation patients (log loss).
+# No class weights: they would distort the predicted probabilities (calibration).
+models:
+  lr:
+    C: [0.001, 0.01, 0.1]
+    clip_sd: 10             # standardised inputs are clipped to +-10 training std; null = off
+    max_iter: 500
+  lightgbm:
+    learning_rate: 0.05
+    n_estimators: 2000      # stopped early on validation log loss
+    early_stopping_rounds: 50
+    num_leaves: 31
+    min_child_samples: 100
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.5
+    reg_lambda: 1.0
+  ebm:
+    max_train_rows: 300000  # extra cap: the EBM is much slower than the others. TO REVISIT
+    interactions: 0         # purely additive: one curve per feature
+    outer_bags: 4           # bags are split by PATIENT (early stopping never sees its patients)
+    max_bins: 256
+    max_rounds: 5000
+    learning_rate: 0.02
+
+evaluation:
+  n_bootstrap: 500          # patient-level bootstrap for 95 % confidence intervals
+  reliability_bins: 10
