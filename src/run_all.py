@@ -42,6 +42,7 @@ def main(argv=None) -> int:
     p.add_argument("--models", nargs="+", default=["lr", "lightgbm", "ebm"])
     p.add_argument("--models-config", type=Path, default=None)
     p.add_argument("--disable", action="append", default=[], metavar="GROUP")
+    p.add_argument("--enable", action="append", default=[], metavar="GROUP")
     p.add_argument("--time-basis", choices=["entered", "happened"], default=None)
     p.add_argument("--cache", type=Path, default=None)
     p.add_argument("--skip-build", action="store_true", help="reuse data/processed/<name>")
@@ -84,7 +85,7 @@ def main(argv=None) -> int:
     from src.models.summary_models import MODELS
     if set(a.models) - set(MODELS):
         p.error(f"unknown models; known: {list(MODELS)}")
-    cfg = load_data_config().with_groups(disable=a.disable)
+    cfg = load_data_config().with_groups(enable=a.enable, disable=a.disable)
     if a.time_basis:
         cfg.raw["timing"]["time_basis"] = a.time_basis
     mcfg = yaml.safe_load((a.models_config or DEFAULT_MODEL_CONFIG).read_text())

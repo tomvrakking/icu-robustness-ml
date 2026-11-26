@@ -22,7 +22,9 @@ cohort:
   min_age: 18
   first_stay_only: false            # TO CONFIRM (split is by patient either way)
   exclude_first_careunits: []       # e.g. ["Cardiac Vascular Intensive Care Unit (CVICU)"]. TO CONFIRM
-  exclude_vaso_before_hour: null    # e.g. 4: drop stays already on vasopressors at admission. TO CONFIRM
+  # Stays already on vasopressors before the first prediction hour are left out entirely
+  # (they are never at risk for the vaso tasks; decided 2026-11-25). null = keep them.
+  exclude_vaso_before_hour: 4
 
 # ---------------------------------------------------------------------------
 # INPUTS
@@ -119,7 +121,7 @@ measurements:
 # (supervisors' suggestion). Build commands:
 #   python -m src.data.build_dataset ... --out data/processed/demo                       (defaults below)
 #   python -m src.data.build_dataset ... --out data/processed/demo_no_treat --disable treatments
-#   ... --disable outcome_related   (e.g. to remove code status)
+#   ... --enable outcome_related    (off by default since 2026-11-25)
 # No-leakage rules enforced in the code:
 #   * no optional input may use an outcome's item ids (vasopressors are never inputs);
 #     fluids in / fluid balance also skip vasopressor infusions
@@ -142,7 +144,9 @@ optional_groups:
       fluids_in:    {source: input, kind: amount, all_ml_items: true}      # every infusion in mL, except outcome drugs
       fluid_balance: {source: input, kind: balance}                        # fluids in minus all outputs, mL
   outcome_related:
-    enabled: true   # kept on for now (decided 2026-11-19); switch off with --disable outcome_related
+    # off by default since 2026-11-25: removing it costs <= 0.002 AUROC (first full run), so the
+    # robustness study uses the version without it. Switch on with --enable outcome_related.
+    enabled: false
     why: "Close to the outcomes: inotropes are often started with vasopressors; code status
       'comfort measures only' nearly announces death; arterial lines are often placed before vasopressors."
     variables:
@@ -185,7 +189,10 @@ outcomes:
     itemids: [221906, 221289, 229617, 221749, 222315, 221662]  # norepi, epi (x2), phenylephrine, vasopressin, dopamine
     horizons: [4, 12]
   mortality:
-    event: death               # in-hospital death (admissions.deathtime). TO CONFIRM
+    event: death               # in-hospital death (admissions.deathtime)
+    # a death counts only up to this many hours after ICU discharge; later deaths count as
+    # survival (decided 2026-11-25). null = any in-hospital death.
+    max_hours_after_discharge: 24
     horizons: [24]
 
 # Patient-level split: a patient's stays are all in the same group.

@@ -41,9 +41,14 @@ def first_input(mimic_dir: Path, stays: pd.DataFrame, itemids, **_) -> pd.Series
 
 
 @event("death")
-def death(mimic_dir: Path, stays: pd.DataFrame, **_) -> pd.Series:
-    """In-hospital death time (admissions.deathtime)."""
-    return ((stays["deathtime"] - stays["intime"]) / pd.Timedelta(hours=1)).astype(float)
+def death(mimic_dir: Path, stays: pd.DataFrame, max_hours_after_discharge=None, **_) -> pd.Series:
+    """In-hospital death time (admissions.deathtime). With `max_hours_after_discharge`, a death
+    later than that after ICU discharge does not count (NaN = survival for this stay)."""
+    hours = ((stays["deathtime"] - stays["intime"]) / pd.Timedelta(hours=1)).astype(float)
+    if max_hours_after_discharge is not None:
+        late = stays["deathtime"] > stays["outtime"] + pd.Timedelta(hours=max_hours_after_discharge)
+        hours[late.to_numpy()] = float("nan")
+    return hours
 
 
 def compute_event_hours(mimic_dir: Path, stays: pd.DataFrame, outcomes: dict) -> pd.DataFrame:

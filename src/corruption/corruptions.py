@@ -429,6 +429,9 @@ def compose(df: pd.DataFrame, steps: Sequence[tuple], seed: int = 0,
     for i, (name, params) in enumerate(steps):
         res = apply(out, name, seed=seed + i, cfg=cfg, **params)
         out = res.data
+        for c in res.mask.columns:  # e.g. a flag of a group switched off in the config
+            if c not in total:
+                total[c] = False
         total[res.mask.columns] |= res.mask
     return _result(out, total, "compose", steps=[(n, {k: v for k, v in p.items() if k != "scales"})
                                                  for n, p in steps], seed=seed)

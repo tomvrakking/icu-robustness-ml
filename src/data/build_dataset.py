@@ -6,8 +6,8 @@
 
 Outputs in --out (git-ignored, never share): stays, hourly, static, labels,
 split (.parquet) + data_config.yaml (exact settings used).
-Optional input groups (defaults in the config: both on): --disable treatments /
---disable outcome_related, or --enable to switch a group back on.
+Optional input groups (defaults in the config: treatments on, outcome_related off):
+--disable treatments / --enable outcome_related.
 Prints aggregate statistics only.
 """
 from __future__ import annotations
@@ -115,6 +115,7 @@ def build(mimic_dir: Path, out: Path, cfg, sample_patients=None, batch_stays: in
     stays[["stay_id", *cfg.static_variables]].to_parquet(out / "static.parquet", index=False)
     labels.to_parquet(out / "labels.parquet", index=False)
     (out / "sample_patients.txt").write_text(f"{sample_patients or 'all'}\n")
+    pd.DataFrame(steps, columns=["step", "stays"]).to_csv(out / "cohort_steps.csv", index=False)
     split.to_parquet(out / "split.parquet", index=False)
     # exact settings used (incl. --with-treatments)
     (out / "data_config.yaml").write_text(yaml.safe_dump(cfg.raw, sort_keys=False))

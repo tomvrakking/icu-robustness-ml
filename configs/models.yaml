@@ -3,6 +3,12 @@
 
 seed: 0
 
+# How prediction times are weighted, in training AND evaluation. Every at-risk hour of every
+# stay is always used. none = every hour counts once, so longer stays weigh more (chosen
+# 2026-11-25). stay = each stay has the same total weight (1 / its at-risk hours); NOT
+# recommended: stays with an early event then get few, heavily weighted rows (event rate x10).
+weighting: none
+
 # One row per prediction time T, computed only from hours before T (bins h < T).
 features:
   window_hours: 24       # recent window; null = no recent-window features
@@ -21,7 +27,7 @@ training:
 # No class weights: they would distort the predicted probabilities (calibration).
 models:
   lr:
-    C: [0.001, 0.01, 0.1]
+    C: [0.00001, 0.0001, 0.001, 0.01, 0.1]   # first run picked 0.001, the edge of the old grid
     clip_sd: 10             # standardised inputs are clipped to +-10 training std; null = off
     max_iter: 500
   lightgbm:

@@ -9,8 +9,9 @@ Inputs are the hourly bins h < T. For each outcome and horizon H:
                      NaN  if the event already happened at or before T
                           (no longer at risk -> left out for that task)
 
-Open choice (TO CONFIRM): if the stay ends before T+H without the event, the
-label is 0. In-hospital death after ICU discharge still counts for mortality.
+If the stay ends before T+H without the event, the label is 0. In-hospital death after
+ICU discharge counts for mortality only within `max_hours_after_discharge` of discharge
+(configs/data.yaml); later deaths count as survival.
 """
 from __future__ import annotations
 

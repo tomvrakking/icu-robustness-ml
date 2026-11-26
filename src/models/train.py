@@ -44,16 +44,31 @@ class Dataset:
             raise ValueError("a patient is in more than one split")
         self.variables = [v for v in self.cfg.dynamic_variables if v in self.hourly]
 
-    def rows(self, task: str, part: str) -> pd.DataFrame:
-        """Prediction times at risk for `task` in one split: stay_id, subject_id, pred_hour, y."""
+    def rows(self, task: str, part: str, weighting: str = "none") -> pd.DataFrame:
+        """Prediction times at risk for `task` in one split: stay_id, subject_id, pred_hour, y, w.
+
+        w = row weight (mean 1). weighting="stay": 1 / at-risk hours of the stay, so every
+        stay has the same total weight; "none": 1."""
         sp = self.split[self.split["split"] == part]
         d = self.labels[["stay_id", "pred_hour", task]].dropna().merge(
             sp[["stay_id", "subject_id"]], on="stay_id", how="inner")
-        return d.rename(columns={task: "y"}).reset_index(drop=True)
+        d = d.rename(columns={task: "y"}).reset_index(drop=True)
+        d["w"] = row_weights(d["stay_id"], weighting)
+        return d
+
+
+def row_weights(stay_id: pd.Series, weighting: str) -> np.ndarray:
+    if weighting in (None, "none"):
+        return np.ones(len(stay_id))
+    if weighting != "stay":
+        raise ValueError(f"weighting must be 'stay' or 'none', not {weighting!r}")
+    w = 1.0 / stay_id.map(stay_id.value_counts()).to_numpy(dtype=float)
+    return w / w.mean() if len(w) else w
 
 
 def cap_rows(d: pd.DataFrame, n, seed: int) -> pd.DataFrame:
-    """Uniform random subset, so the event rate stays the same on average."""
+    """Uniform random subset, so the event rate stays the same on average (weights are kept:
+    they were computed on all rows, so long stays keep their share)."""
     if n is None or len(d) <= n:
         return d
     keep = np.sort(np.random.default_rng(seed).choice(len(d), int(n), replace=False))
@@ -90,11 +105,12 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
     (out / "models_config.yaml").write_text(yaml.safe_dump(mcfg, sort_keys=False))
     (out / "data_config.yaml").write_text(yaml.safe_dump(ds.cfg.raw, sort_keys=False))
     seed, ev = mcfg["seed"], mcfg["evaluation"]
+    weighting = mcfg.get("weighting", "none")
     feat = Featurizer(ds, mcfg["features"], mcfg["training"]["chunk_stays"])
     results, rel = [], []
     for task in tasks:
-        tr = cap_rows(ds.rows(task, "train"), mcfg["training"]["max_train_rows"], seed)
-        tune = cap_rows(ds.rows(task, "val"), mcfg["training"]["max_tuning_rows"], seed)
+        tr = cap_rows(ds.rows(task, "train", weighting), mcfg["training"]["max_train_rows"], seed)
+        tune = cap_rows(ds.rows(task, "val", weighting), mcfg["training"]["max_tuning_rows"], seed)
         if tr["y"].nunique() < 2 or tune["y"].nunique() < 2:
             print(f"{task}: skipped, train or validation has no events")
             continue
@@ -106,7 +122,8 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
         for name in models:
             t0 = time.time()
             model = make_model(name, mcfg["models"][name], seed).fit(
-                X, tr["y"].to_numpy(), Xv, tune["y"].to_numpy(), tr["subject_id"].to_numpy(), feat.names)
+                X, tr["y"].to_numpy(), Xv, tune["y"].to_numpy(), tr["subject_id"].to_numpy(), feat.names,
+                w=tr["w"].to_numpy(), w_val=tune["w"].to_numpy())
             folder = out / task / name
             folder.mkdir(parents=True, exist_ok=True)
             joblib.dump({"model": model, "featurizer": feat, "task": task}, folder / "bundle.joblib")
@@ -114,13 +131,16 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
             print(f"  {name:9s} trained in {time.time() - t0:.0f}s {model.info}", flush=True)
         del X, Xv
         for part in ["val", "test"] if with_test else ["val"]:
-            d = ds.rows(task, part)
+            d = ds.rows(task, part, weighting)
             t0 = time.time()
             for name, p in predict_rows(ds, feat, d, fitted).items():
                 d.assign(p=p).to_parquet(out / task / name / f"predictions_{part}.parquet", index=False)
-                r = evaluate(d["y"], p, d["subject_id"], ev["n_bootstrap"], seed)
-                results.append({"task": task, "model": name, "split": part, **r})
-                rel.append(reliability(d["y"], p, ev["reliability_bins"])
+                r = evaluate(d["y"], p, d["subject_id"], ev["n_bootstrap"], seed,
+                             weight=None if weighting in (None, "none") else d["w"])
+                results.append({"task": task, "model": name, "split": part, "weighting": weighting,
+                                "stays": d["stay_id"].nunique(), **r})
+                rel.append(reliability(d["y"], p, ev["reliability_bins"],
+                                       weight=None if weighting in (None, "none") else d["w"])
                            .assign(task=task, model=name, split=part))
             print(f"  scored {len(d)} {part} rows in {time.time() - t0:.0f}s", flush=True)
         # saved after every task, so an interruption does not lose finished ones

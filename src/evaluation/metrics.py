@@ -38,35 +38,50 @@ def point_metrics(y, p) -> dict:
     return _Ranked(y, p)()
 
 
-def evaluate(y, p, patients, n_bootstrap: int = 500, seed: int = 0) -> dict:
+def bootstrap_weights(patients, n_bootstrap: int, seed: int = 0):
+    """Row weights of each patient-level resample (a patient drawn k times counts k times).
+    The same seed and patients give the same resamples (paired comparisons)."""
+    ids, code = np.unique(np.asarray(patients), return_inverse=True)
+    rng = np.random.default_rng(seed)
+    for _ in range(n_bootstrap):
+        yield np.bincount(rng.integers(0, len(ids), len(ids)), minlength=len(ids))[code]
+
+
+def evaluate(y, p, patients, n_bootstrap: int = 500, seed: int = 0, weight=None) -> dict:
     """Metrics with 95 % CI; whole patients are resampled, with all their rows.
 
+    weight = row weights (e.g. 1 / hours of the stay, so every stay counts the same); the
+    metrics without weights are added as <metric>_unweighted (point values only).
     The same seed and patients give the same resamples for every model (paired comparisons).
     A CI is left empty (NaN) if over 5 % of the resamples had no events."""
     ranked = _Ranked(y, p)
-    out = dict(ranked())
-    ids, code = np.unique(np.asarray(patients), return_inverse=True)
-    rng = np.random.default_rng(seed)
-    boot = []
-    for _ in range(n_bootstrap):
-        counts = np.bincount(rng.integers(0, len(ids), len(ids)), minlength=len(ids))
-        boot.append(ranked(counts[code]))
+    w = None if weight is None else np.asarray(weight, float)
+    out = dict(ranked(w))
+    boot = [ranked(c if w is None else c * w) for c in bootstrap_weights(patients, n_bootstrap, seed)]
     boot = pd.DataFrame(boot, columns=METRICS)
     for m in METRICS:
         ok = boot[m].dropna()
         enough = n_bootstrap > 0 and len(ok) >= 0.95 * n_bootstrap
         out[f"{m}_lo"], out[f"{m}_hi"] = (np.percentile(ok, [2.5, 97.5]) if enough
                                           else (np.nan, np.nan))
-    y = np.asarray(y)
-    out.update(rows=len(y), patients=len(ids), event_rate=float(y.mean()),
-               patients_with_event=int(len(np.unique(code[y == 1]))),
-               mean_prediction=float(np.mean(p)))
+    if w is not None:
+        out.update({f"{m}_unweighted": v for m, v in ranked().items()})
+    y, patients = np.asarray(y), np.asarray(patients)
+    ww = np.ones(len(y)) if w is None else w
+    out.update(rows=len(y), patients=len(np.unique(patients)), event_rate=float(y.mean()),
+               event_rate_weighted=float((ww * y).sum() / ww.sum()) if len(y) else np.nan,
+               patients_with_event=int(len(np.unique(patients[y == 1]))),
+               mean_prediction=float((ww * np.asarray(p)).sum() / ww.sum()) if len(y) else np.nan)
     return out
 
 
-def reliability(y, p, bins: int = 10) -> pd.DataFrame:
-    """Predicted vs observed risk in equally filled bins."""
-    d = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float)})
+def reliability(y, p, bins: int = 10, weight=None) -> pd.DataFrame:
+    """Predicted vs observed risk (weighted means) in bins holding equal numbers of rows."""
+    d = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float),
+                      "w": 1.0 if weight is None else np.asarray(weight, float)})
     d["bin"] = pd.qcut(d["p"], bins, labels=False, duplicates="drop")
-    return d.groupby("bin").agg(predicted=("p", "mean"), observed=("y", "mean"),
-                                rows=("y", "size")).reset_index()
+    d["wy"], d["wp"] = d["w"] * d["y"], d["w"] * d["p"]
+    g = d.groupby("bin").agg(wp=("wp", "sum"), wy=("wy", "sum"), weight=("w", "sum"),
+                             rows=("y", "size"))
+    return pd.DataFrame({"predicted": g["wp"] / g["weight"], "observed": g["wy"] / g["weight"],
+                         "rows": g["rows"], "weight": g["weight"]}).reset_index()

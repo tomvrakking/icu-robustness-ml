@@ -222,8 +222,10 @@ __marimo__/
 # macOS
 .DS_Store
 
-# Clinical data
+# Clinical data (MIMIC-IV lives in data/raw/mimiciv/<version>/, never commit it)
 /data/
+*.zip
+*.gz
 *.csv
 *.parquet
 *.db

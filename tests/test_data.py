@@ -13,8 +13,16 @@ from src.data.split import make_split
 from .fake_mimic import T0, h, write_fake_mimic
 
 
-def cfg_with(**changes) -> DataConfig:
+def base_cfg() -> DataConfig:
+    """Default config, but keeping stays already on vasopressors: the invented stay 200
+    (vasopressor from hour 1) is used by many extraction tests."""
     raw = copy.deepcopy(load_data_config().raw)
+    raw["cohort"]["exclude_vaso_before_hour"] = None
+    return DataConfig(raw)
+
+
+def cfg_with(**changes) -> DataConfig:
+    raw = copy.deepcopy(base_cfg().raw)
     for path, value in changes.items():
         section, key = path.split("__")
         raw[section][key] = value
@@ -37,7 +45,7 @@ def cell(hourly, stay, hour, var):
 
 # ---------------------------------------------------------------- hourly table
 def test_hourly_binning_cleaning_and_lab_timing(mimic):
-    cfg = load_data_config()
+    cfg = base_cfg()
     stays, hourly, _ = build(mimic, cfg)
     assert list(hourly.columns[2:]) == cfg.dynamic_variables
     assert cell(hourly, 100, 0, "heart_rate") == pytest.approx(85)       # mean in hour
@@ -56,7 +64,7 @@ def test_hourly_binning_cleaning_and_lab_timing(mimic):
 def test_future_data_cannot_change_the_past(tmp_path):
     """Adding data after hour 6 (incl. a lab DRAWN at 2:00 but stored at 6:30)
     must leave every bin before hour 6 unchanged."""
-    cfg = load_data_config()
+    cfg = base_cfg()
     a = build(write_fake_mimic(tmp_path / "a"), cfg)[1]
     b = build(write_fake_mimic(tmp_path / "b",
                                extra_chart=[(100, h(T0, 6.2), 220045, 140)],
@@ -76,12 +84,12 @@ def test_fixed_history_window(mimic):
 def test_no_data_before_hospital_arrival(tmp_path):
     """A lab from 20 h before ICU (before the ED visit at -12.5 h) is not used."""
     root = write_fake_mimic(tmp_path / "m", extra_lab=[(1, h(T0, -21), h(T0, -20), 50813, 4.0)])
-    _, hourly, _ = build(root, load_data_config())
+    _, hourly, _ = build(root, base_cfg())
     assert hourly[hourly.stay_id == 100].lactate.notna().sum() == 1  # only the in-ICU result
 
 
 def test_labels(mimic):
-    _, _, lab = build(mimic, load_data_config())
+    _, _, lab = build(mimic, base_cfg())
     lab = lab.set_index(["stay_id", "pred_hour"])
     assert lab.loc[100].index.min() == 4 and lab.loc[100].index.max() == 29
     # vasopressor at 7.5 h (the 'Rewritten' row at 5 h is ignored)
@@ -94,7 +102,7 @@ def test_labels(mimic):
 
 
 def test_label_rows_only_look_forward(mimic):
-    cfg = load_data_config()
+    cfg = base_cfg()
     stays, _, lab = build(mimic, cfg)
     ev = lab.merge(stays[["stay_id", "vaso_event_hour"]], on="stay_id")
     pos = ev[ev.vaso_4h == 1]
@@ -126,7 +134,7 @@ def test_split_is_patient_level_and_deterministic():
 
 
 def treat_cfg():
-    return load_data_config().with_groups(enable=["treatments"])
+    return base_cfg().with_groups(enable=["treatments"])
 
 
 def test_time_basis_entered_vs_happened(tmp_path):
@@ -140,7 +148,7 @@ def test_time_basis_entered_vs_happened(tmp_path):
     ce.loc[ce.itemid == 226730, "storetime"] = str(h(T0, 6.0))
     pd.concat([ce, late]).to_csv(root / "icu/chartevents.csv.gz", index=False)
 
-    entered = load_data_config()
+    entered = base_cfg()
     happened = cfg_with(timing__time_basis="happened")
     s_e, h_e, _ = build(root, entered)
     s_h, h_h, _ = build(root, happened)
@@ -159,7 +167,7 @@ def test_gcs_with_breathing_tube(tmp_path):
     ce = pd.read_csv(root / "icu/chartevents.csv.gz")
     ce.loc[ce.value == "No Response-ETT", "valuenum"] = 1  # as in MIMIC
     ce.to_csv(root / "icu/chartevents.csv.gz", index=False)
-    _, hourly, _ = build(root, load_data_config())
+    _, hourly, _ = build(root, base_cfg())
     assert cell(hourly, 100, 5, "gcs") == 8 and cell(hourly, 100, 5, "gcs_verbal_unscorable") == 1
     assert cell(hourly, 100, 3, "gcs") == 15 and cell(hourly, 100, 3, "gcs_verbal_unscorable") == 0
     assert np.isnan(cell(hourly, 100, 7, "gcs_verbal_unscorable"))        # no verbal charted
@@ -168,13 +176,13 @@ def test_gcs_with_breathing_tube(tmp_path):
 def test_missing_end_time_does_not_crash(tmp_path):
     root = write_fake_mimic(tmp_path / "m", extra_input=[
         (100, 222168, h(T0, 9.2), None, None, 5.0, "mg", "FinishedRunning")])
-    _, hourly, _ = build(root, load_data_config().with_groups(enable=["treatments"]))
+    _, hourly, _ = build(root, base_cfg().with_groups(enable=["treatments"]))
     assert cell(hourly, 100, 9, "sedation") == 1
 
 
 def test_new_measurements(mimic):
     """Urine output (sum, irrigant subtracted, chest tube excluded), merged potassium, statics."""
-    stays, hourly, _ = build(mimic, load_data_config())
+    stays, hourly, _ = build(mimic, base_cfg())
     assert cell(hourly, 100, 1, "urine_output") == 100
     assert cell(hourly, 100, 2, "urine_output") == 150
     assert np.isnan(cell(hourly, 100, 3, "urine_output"))   # only a chest tube that hour
@@ -185,8 +193,8 @@ def test_new_measurements(mimic):
 
 
 def test_optional_groups_defaults(mimic):
-    cfg = load_data_config()
-    assert cfg.enabled_groups == ["treatments", "outcome_related"]       # both on by default
+    assert base_cfg().enabled_groups == ["treatments"]                   # outcome_related off by default
+    cfg = base_cfg().with_groups(enable=["outcome_related"])
     _, hourly, _ = build(mimic, cfg)
     s = hourly[hourly.stay_id == 100].set_index("hour")
     no_treat = build(mimic, cfg.with_groups(disable=["treatments"]))[1]
@@ -253,13 +261,13 @@ def test_known_from_start_vs_charted(tmp_path):
 
 
 def test_outcome_drugs_can_never_be_inputs():
-    raw = copy.deepcopy(load_data_config().raw)
+    raw = copy.deepcopy(base_cfg().raw)
     raw["optional_groups"]["treatments"]["variables"]["vaso_dose"] = {
         "source": "input", "kind": "active", "itemids": [221906]}
     with pytest.raises(ValueError, match="leak"):
         DataConfig(raw).check()
     with pytest.raises(KeyError):
-        load_data_config().with_groups(enable=["no_such_group"])
+        base_cfg().with_groups(enable=["no_such_group"])
 
 
 def test_stratified_split_balances_events():
@@ -279,7 +287,7 @@ def test_stratified_split_balances_events():
 
 
 def test_new_outcome_is_one_config_entry(mimic):
-    raw = copy.deepcopy(load_data_config().raw)
+    raw = copy.deepcopy(base_cfg().raw)
     raw["outcomes"]["phenylephrine"] = {"event": "first_input", "itemids": [221749], "horizons": [6]}
     cfg = DataConfig(raw)
     _, _, lab = build(mimic, cfg)
@@ -287,7 +295,7 @@ def test_new_outcome_is_one_config_entry(mimic):
 
 
 def test_patient_sample_gives_the_same_rows_as_the_full_build(mimic):
-    cfg = load_data_config()
+    cfg = base_cfg()
     _, full, _ = build(mimic, cfg)
     stays = load_stays(mimic, cfg, sample_patients=1, seed=0)
     assert stays["subject_id"].nunique() == 1
@@ -300,7 +308,7 @@ def test_patient_sample_gives_the_same_rows_as_the_full_build(mimic):
 # ------------------------------------------------------------- full-data build
 def test_batched_build_equals_direct_build_and_cache_is_reused(mimic, tmp_path, capsys):
     from src.data.build_dataset import build as build_all
-    cfg = load_data_config()
+    cfg = base_cfg()
     stays, hourly, labels = build(mimic, cfg)
     for n, batch in enumerate([1, 2, 50]):
         out = tmp_path / f"o{n}"
@@ -323,8 +331,8 @@ def test_batched_build_equals_direct_build_and_cache_is_reused(mimic, tmp_path, 
 
 def test_labs_reach_every_stay_of_a_patient_across_batches(mimic, tmp_path):
     from src.data.partition import partition
-    stays = load_stays(mimic, load_data_config()).assign(subject_id=1)
-    dirs = partition(mimic, stays, load_data_config(), tmp_path / "c", 1, log=lambda m: None)
+    stays = load_stays(mimic, base_cfg()).assign(subject_id=1)
+    dirs = partition(mimic, stays, base_cfg(), tmp_path / "c", 1, log=lambda m: None)
     n = [len(pd.read_parquet(d / "hosp/labevents.parquet")) for d in dirs]
     assert len(n) == 2 and n[0] == n[1] > 0
 
@@ -341,7 +349,7 @@ def test_truncated_file_is_detected_and_never_looks_finished(mimic, tmp_path):
     (mimic / "SHA256SUMS.txt").write_text("\n".join(lines))
     assert any("labevents" in p and "incomplete" in p for p in check_files(mimic))
     with pytest.raises(Exception):
-        build_all(mimic, tmp_path / "o", load_data_config())
+        build_all(mimic, tmp_path / "o", base_cfg())
     assert not (tmp_path / "o/hourly.parquet").exists()
 
 
@@ -349,7 +357,7 @@ def test_cache_never_deletes_a_folder_it_did_not_make(mimic, tmp_path):
     from src.data.partition import partition
     (tmp_path / "mine").mkdir()
     (tmp_path / "mine/keep.txt").write_text("x")
-    cfg = load_data_config()
+    cfg = base_cfg()
     with pytest.raises(ValueError):
         partition(mimic, load_stays(mimic, cfg), cfg, tmp_path / "mine", 2)
     assert (tmp_path / "mine/keep.txt").exists()
@@ -370,5 +378,24 @@ def test_stay_without_end_time_is_left_out(mimic, tmp_path):
     s = pd.read_csv(p)
     s.loc[1, "outtime"] = None
     s.to_csv(p, index=False)
-    build_all(mimic, tmp_path / "o", load_data_config())
+    build_all(mimic, tmp_path / "o", base_cfg())
     assert pd.read_parquet(tmp_path / "o/stays.parquet")["stay_id"].tolist() == [100]
+
+
+# ---------------------------------------------------------------- decisions of 2026-11-25
+def test_default_drops_stays_already_on_vasopressors(mimic):
+    cfg = load_data_config()
+    stays, counts = apply_cohort(load_stays(mimic, cfg), cfg)
+    assert list(stays.stay_id) == [100]  # stay 200: vasopressor from hour 1
+    assert counts[-1] == ("on vasopressors at admission", 1)
+
+
+def test_death_counts_only_shortly_after_icu_discharge():
+    from src.data.events import death
+    out = pd.Timestamp("2150-01-02")
+    stays = pd.DataFrame({"intime": out - pd.Timedelta(hours=20), "outtime": out,
+                          "deathtime": [out - pd.Timedelta(hours=5), out + pd.Timedelta(hours=10),
+                                        out + pd.Timedelta(hours=30), pd.NaT]})
+    got = death(None, stays, max_hours_after_discharge=24)
+    assert got.iloc[0] == 15 and got.iloc[1] == 30 and np.isnan(got.iloc[2]) and np.isnan(got.iloc[3])
+    assert death(None, stays).iloc[2] == 50  # null = any in-hospital death

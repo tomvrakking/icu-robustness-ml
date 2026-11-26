@@ -218,7 +218,10 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
 
     death = stay.get("mortality_event_hour")
     outcome = ("died in ICU" if pd.notna(death) and death <= x_max else
-               f"died {death - x_max:.0f} h after ICU discharge" if pd.notna(death) else "survived")
+               f"died {death - x_max:.0f} h after ICU discharge" if pd.notna(death) else
+               "no death counted (alive, or died > "
+               f"{cfg.outcomes['mortality'].get('max_hours_after_discharge')} h after ICU discharge)"
+               if "mortality" in cfg.outcomes else "survived")
     fig.suptitle(f"ICU stay timeline  ·  {stay['first_careunit']}  ·  age {stay['age']:.0f}, "
                  f"{'male' if stay['sex_male'] == 1 else 'female'}  ·  {x_max:.0f} h in ICU  ·  "
                  f"{outcome}", x=0.125, ha="left", fontsize=11, color=INK, y=1.01)

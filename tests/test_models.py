@@ -207,3 +207,33 @@ def test_dataset_refuses_a_patient_in_two_splits(data, tmp_path):
     sp.to_parquet(p / "split.parquet")
     with pytest.raises(ValueError):
         Dataset(p)
+
+
+def test_stay_weights_give_every_stay_the_same_total():
+    from src.models.train import row_weights
+    sid = pd.Series([1] * 90 + [2] * 10)
+    w = row_weights(sid, "stay")
+    assert w.mean() == pytest.approx(1)
+    assert w[:90].sum() == pytest.approx(w[90:].sum())
+    assert (row_weights(sid, "none") == 1).all()
+
+
+def test_weighted_metrics_equal_repeating_rows():
+    rng = np.random.default_rng(2)
+    y, p = (rng.random(60) < 0.3).astype(float), rng.random(60)
+    w = rng.integers(1, 4, 60).astype(float)
+    r = evaluate(y, p, np.arange(60), 0, weight=w)
+    ref = point_metrics(np.repeat(y, w.astype(int)), np.repeat(p, w.astype(int)))
+    assert all(r[k] == pytest.approx(ref[k]) for k in ref)
+    assert r["auroc_unweighted"] == pytest.approx(point_metrics(y, p)["auroc"])
+
+
+def test_compare_runs_is_paired_and_zero_against_itself(data, tmp_path):
+    from src.evaluation.compare import compare_runs
+    m = small()
+    run(Dataset(data), m, tmp_path / "a", ["lr"], ["vaso_4h"], with_test=False)
+    res = compare_runs(tmp_path / "a", tmp_path / "a", n_bootstrap=20)
+    assert len(res) == 1 and res.loc[0, "auroc_diff"] == 0
+    assert res.loc[0, "auroc_diff_lo"] == 0 == res.loc[0, "auroc_diff_hi"]
+    metrics = pd.read_csv(tmp_path / "a" / "metrics.csv")
+    assert (metrics["weighting"] == "none").all() and "auroc_unweighted" not in metrics

@@ -1,7 +1,9 @@
 """Logistic regression, LightGBM and EBM behind one interface.
 
-    model.fit(X, y, X_val, y_val, patients, names);  model.predict(X) -> probabilities
+    model.fit(X, y, X_val, y_val, patients, names, w, w_val);  model.predict(X) -> probabilities
 Everything learned (medians, means, hyperparameters) comes from train / validation only.
+w / w_val = row weights (None = 1), used in the loss and for early stopping / model choice;
+medians and standardisation are not weighted.
 """
 from __future__ import annotations
 
@@ -33,7 +35,7 @@ class LogisticModel:
                 np.clip(z, -self.clip_sd, self.clip_sd, out=z)
         return Z
 
-    def fit(self, X, y, X_val, y_val, patients, names):
+    def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
         self.flag_cols = np.array([i for i, n in enumerate(names)
                                    if n.endswith("__last") or np.isnan(X[:, i]).any()
                                    and "__" not in n], dtype=int)
@@ -53,8 +55,9 @@ class LogisticModel:
         Z, Zv = self._prepare(X), self._prepare(X_val)
         best = None
         for C in self.C:
-            m = LogisticRegression(C=C, max_iter=self.max_iter, random_state=self.seed).fit(Z, y)
-            loss = log_loss(y_val, m.predict_proba(Zv)[:, 1], labels=[0, 1])
+            m = LogisticRegression(C=C, max_iter=self.max_iter, random_state=self.seed).fit(
+                Z, y, sample_weight=w)
+            loss = log_loss(y_val, m.predict_proba(Zv)[:, 1], labels=[0, 1], sample_weight=w_val)
             if best is None or loss < best:
                 best, self.model = loss, m
                 self.info = {"C": C, "iterations": int(m.n_iter_[0]),
@@ -76,11 +79,13 @@ class LightGBMModel:
     def __init__(self, early_stopping_rounds=50, seed=0, **params):
         self.early, self.seed, self.params = early_stopping_rounds, seed, params
 
-    def fit(self, X, y, X_val, y_val, patients, names):
+    def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
         import lightgbm as lgb
         self.model = lgb.LGBMClassifier(objective="binary", random_state=self.seed, verbose=-1,
                                         **self.params)
-        self.model.fit(X, y, eval_set=[(X_val, y_val)], eval_metric="binary_logloss",
+        self.model.fit(X, y, sample_weight=w, eval_set=[(X_val, y_val)],
+                       eval_sample_weight=None if w_val is None else [w_val],
+                       eval_metric="binary_logloss",
                        callbacks=[lgb.early_stopping(self.early, verbose=False)])
         self.info = {"trees": int(self.model.best_iteration_ or self.params.get("n_estimators", 100))}
         return self
@@ -96,13 +101,14 @@ class EBMModel:
         self.max_train_rows, self.outer_bags = max_train_rows, outer_bags
         self.validation_size, self.seed, self.params = validation_size, seed, params
 
-    def fit(self, X, y, X_val, y_val, patients, names):
+    def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
         from interpret.glassbox import ExplainableBoostingClassifier
         rng = np.random.default_rng(self.seed)
         patients = np.asarray(patients)
         if self.max_train_rows and len(X) > self.max_train_rows:
             keep = np.sort(rng.choice(len(X), self.max_train_rows, replace=False))
             X, y, patients = X[keep], y[keep], patients[keep]
+            w = None if w is None else np.asarray(w)[keep]
         # early stopping inside each bag uses other patients than the ones it learns from
         ids, code = np.unique(patients, return_inverse=True)
         bags = np.ones((len(X), self.outer_bags), dtype=np.int8)
@@ -125,7 +131,7 @@ class EBMModel:
             outer_bags=self.outer_bags, random_state=self.seed, **self.params)
         with warnings.catch_warnings():  # EBM plots do not show the curve value for "missing"
             warnings.filterwarnings("ignore", message="Missing values detected")
-            self.model.fit(X[:, self.used], y, bags=bags)
+            self.model.fit(X[:, self.used], y, sample_weight=w, bags=bags)
         self.info = {"rows": len(X), "features": len(self.used)}
         return self
 
