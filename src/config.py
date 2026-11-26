@@ -1,4 +1,4 @@
-"""Load the study-design config (configs/data.yaml)."""
+"""Loads configs/data.yaml."""
 from __future__ import annotations
 
 import copy
@@ -18,7 +18,6 @@ class DataConfig:
     raw: dict
     path: Optional[Path] = None
 
-    # --- sections -----------------------------------------------------------
     @property
     def timing(self) -> dict:
         return self.raw["timing"]
@@ -41,7 +40,7 @@ class DataConfig:
 
     @property
     def measurements(self) -> dict:
-        """Always-on physiological inputs: name -> spec."""
+        """Inputs that are always used."""
         return self.raw["measurements"]
 
     @property
@@ -54,7 +53,7 @@ class DataConfig:
 
     @property
     def optional_variables(self) -> dict:
-        """Specs of optional inputs in ENABLED groups only."""
+        """Optional inputs of the enabled groups."""
         out = {}
         for g in self.enabled_groups:
             out.update(self.optional_groups[g]["variables"])
@@ -62,7 +61,7 @@ class DataConfig:
 
     @property
     def all_variable_specs(self) -> dict:
-        """Every time-varying input that is switched on (measurements + enabled optional)."""
+        """All inputs that are switched on."""
         return {**self.measurements, **self.optional_variables}
 
     def spec(self, name: str) -> dict:
@@ -71,13 +70,12 @@ class DataConfig:
                 return g["variables"][name]
         return self.measurements[name]
 
-    # --- variable lists -------------------------------------------------------
     def _by_source(self, sources: Iterable[str]) -> list:
         return [n for n, s in self.measurements.items() if s["source"] in sources]
 
     @property
     def vitals(self) -> list:
-        """Bedside measurements (chart + urine output)."""
+        """Chart and urine output measurements."""
         return self._by_source(["chart", "output"])
 
     @property
@@ -86,7 +84,7 @@ class DataConfig:
 
     @property
     def measured_variables(self) -> list:
-        """All measurements: the default target of corruptions."""
+        """Measurements (default target of the corruptions)."""
         return list(self.measurements)
 
     @property
@@ -95,7 +93,7 @@ class DataConfig:
 
     @property
     def dynamic_variables(self) -> list:
-        """All time-varying columns of the hourly table."""
+        """Time-varying columns of the hourly table."""
         return self.measured_variables + self.optional
 
     @property
@@ -107,7 +105,7 @@ class DataConfig:
         return [f"{name}_{h}h" for name, o in self.outcomes.items() for h in o["horizons"]]
 
     def resolve(self, names: Sequence[str]) -> list:
-        """Expand group names (e.g. 'blood_pressure') into variables, keep order, no duplicates."""
+        """Expand group names into variables."""
         out: list = []
         for n in names:
             for v in self.groups.get(n, [n]):
@@ -115,7 +113,6 @@ class DataConfig:
                     out.append(v)
         return out
 
-    # --- switching groups -----------------------------------------------------
     def with_groups(self, enable: Sequence[str] = (), disable: Sequence[str] = ()) -> "DataConfig":
         raw = copy.deepcopy(self.raw)
         for g in list(enable) + list(disable):
@@ -129,9 +126,8 @@ class DataConfig:
         cfg.check()
         return cfg
 
-    # --- safety ---------------------------------------------------------------
     def check(self) -> None:
-        """Refuse configs that would leak an outcome into the inputs."""
+        """Make sure no input uses an outcome item id."""
         outcome_items = {i for o in self.outcomes.values() for i in o.get("itemids", [])}
         specs = dict(self.measurements)
         for g in self.optional_groups.values():

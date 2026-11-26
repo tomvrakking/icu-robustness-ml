@@ -1,10 +1,4 @@
-"""Logistic regression, LightGBM and EBM behind one interface.
-
-    model.fit(X, y, X_val, y_val, patients, names, w, w_val);  model.predict(X) -> probabilities
-Everything learned (medians, means, hyperparameters) comes from train / validation only.
-w / w_val = row weights (None = 1), used in the loss and for early stopping / model choice;
-medians and standardisation are not weighted.
-"""
+"""Logistic regression, LightGBM and EBM with the same fit / predict interface."""
 from __future__ import annotations
 
 import warnings
@@ -15,7 +9,7 @@ from sklearn.metrics import log_loss
 
 
 class LogisticModel:
-    """Median filling + 'never measured' flags + standardisation + L2 logistic regression."""
+    """Median imputation, missing flags, standardisation, then L2 logistic regression."""
 
     def __init__(self, C=(0.01,), clip_sd=10, max_iter=500, seed=0):
         self.C = [C] if np.isscalar(C) else list(C)
@@ -24,7 +18,7 @@ class LogisticModel:
     def _prepare(self, X):
         n = X.shape[1]
         Z = np.empty((len(X), n + len(self.flag_cols)), dtype=np.float32)
-        for a in range(0, len(X), 100_000):  # in slices: no full-size temporary arrays
+        for a in range(0, len(X), 100_000):  # in slices to save memory
             x, z = X[a:a + 100_000], Z[a:a + 100_000]
             nan = np.isnan(x)
             z[:, :n] = np.where(nan, self.median, x)
@@ -74,7 +68,7 @@ class LogisticModel:
 
 
 class LightGBMModel:
-    """Gradient-boosted trees; missing values handled natively."""
+    """NaN is handled by LightGBM itself."""
 
     def __init__(self, early_stopping_rounds=50, seed=0, **params):
         self.early, self.seed, self.params = early_stopping_rounds, seed, params
@@ -95,8 +89,6 @@ class LightGBMModel:
 
 
 class EBMModel:
-    """Explainable Boosting Machine: one learned curve per feature."""
-
     def __init__(self, max_train_rows=None, outer_bags=4, validation_size=0.15, seed=0, **params):
         self.max_train_rows, self.outer_bags = max_train_rows, outer_bags
         self.validation_size, self.seed, self.params = validation_size, seed, params
@@ -109,7 +101,7 @@ class EBMModel:
             keep = np.sort(rng.choice(len(X), self.max_train_rows, replace=False))
             X, y, patients = X[keep], y[keep], patients[keep]
             w = None if w is None else np.asarray(w)[keep]
-        # early stopping inside each bag uses other patients than the ones it learns from
+        # each bag holds out whole patients for early stopping
         ids, code = np.unique(patients, return_inverse=True)
         bags = np.ones((len(X), self.outer_bags), dtype=np.int8)
         for b in range(self.outer_bags):
@@ -121,7 +113,7 @@ class EBMModel:
             else:
                 raise ValueError("too few patients with events for patient-level EBM bags")
             bags[h, b] = -1
-        # constant columns (e.g. never measured) carry no information and break binning
+        # constant columns break the binning
         self.used = np.array([i for i in range(X.shape[1])
                               if len(np.unique(X[:1000, i][~np.isnan(X[:1000, i])])) > 1
                               or len(np.unique(X[:, i][~np.isnan(X[:, i])])) > 1], dtype=int)
@@ -129,7 +121,7 @@ class EBMModel:
             feature_names=[names[i] for i in self.used],
             feature_types=["continuous"] * len(self.used),
             outer_bags=self.outer_bags, random_state=self.seed, **self.params)
-        with warnings.catch_warnings():  # EBM plots do not show the curve value for "missing"
+        with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Missing values detected")
             self.model.fit(X[:, self.used], y, sample_weight=w, bags=bags)
         self.info = {"rows": len(X), "features": len(self.used)}

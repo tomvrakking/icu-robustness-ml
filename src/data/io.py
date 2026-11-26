@@ -1,4 +1,4 @@
-"""Reading MIMIC tables; big event tables are streamed in chunks and filtered."""
+"""Read MIMIC tables in chunks and keep only the rows we need."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,13 +13,12 @@ def read_filtered(path: Path, usecols: list, itemids: Optional[set], time_cols: 
                   where: Optional[Callable[[pd.DataFrame], pd.Series]] = None,
                   transform: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = None,
                   ids: Optional[tuple] = None) -> pd.DataFrame:
-    """Rows whose itemid is in `itemids` (None = all) and, optionally, where `where(chunk)`;
-    `transform(chunk)` is applied per chunk (e.g. to drop unneeded text to save memory)."""
-    # ids = (column, values): rows of other stays / patients are dropped chunk by chunk
+    """Rows with itemid in `itemids` (None = all), filtered by `where` and `ids` (column, values).
+    `transform` is applied to each chunk."""
     id_col, id_set = (ids[0], set(ids[1])) if ids is not None else (None, None)
     parts = []
     parquet = Path(str(path).replace(".csv.gz", ".parquet"))
-    if parquet.exists():  # batch folder written by src.data.partition
+    if parquet.exists():  # written by partition.py
         chunks = [pd.read_parquet(parquet, columns=usecols)]
     else:
         chunks = pd.read_csv(path, usecols=usecols, chunksize=CHUNKSIZE)
@@ -36,5 +35,5 @@ def read_filtered(path: Path, usecols: list, itemids: Optional[set], time_cols: 
             parts.append(chunk)
     df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=usecols)
     for c in time_cols:
-        df[c] = pd.to_datetime(df[c], format="ISO8601")  # some MIMIC times have fractional seconds
+        df[c] = pd.to_datetime(df[c], format="ISO8601")  # some times have fractional seconds
     return df

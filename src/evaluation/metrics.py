@@ -1,4 +1,4 @@
-"""AUROC, AUPRC, Brier score, reliability table and patient-level bootstrap."""
+"""AUROC, AUPRC, Brier, reliability and patient-level bootstrap."""
 from __future__ import annotations
 
 from typing import Optional
@@ -10,13 +10,13 @@ METRICS = ("auroc", "auprc", "brier")
 
 
 class _Ranked:
-    """Scores sorted once, so that each bootstrap sample only needs running sums."""
+    """Sorts once so each bootstrap sample only needs cumulative sums."""
 
     def __init__(self, y, p):
         y, p = np.asarray(y, float), np.asarray(p, float)
         self.order = np.argsort(-p, kind="stable")
         self.y, self.p = y[self.order], p[self.order]
-        self.ends = np.flatnonzero(np.r_[self.p[1:] != self.p[:-1], True])  # ties count together
+        self.ends = np.flatnonzero(np.r_[self.p[1:] != self.p[:-1], True])  # handle ties
 
     def __call__(self, weight: Optional[np.ndarray] = None) -> dict:
         w = np.ones(len(self.y)) if weight is None else weight[self.order].astype(float)
@@ -39,8 +39,7 @@ def point_metrics(y, p) -> dict:
 
 
 def bootstrap_weights(patients, n_bootstrap: int, seed: int = 0):
-    """Row weights of each patient-level resample (a patient drawn k times counts k times).
-    The same seed and patients give the same resamples (paired comparisons)."""
+    """Row weights for each bootstrap sample over patients."""
     ids, code = np.unique(np.asarray(patients), return_inverse=True)
     rng = np.random.default_rng(seed)
     for _ in range(n_bootstrap):
@@ -48,12 +47,8 @@ def bootstrap_weights(patients, n_bootstrap: int, seed: int = 0):
 
 
 def evaluate(y, p, patients, n_bootstrap: int = 500, seed: int = 0, weight=None) -> dict:
-    """Metrics with 95 % CI; whole patients are resampled, with all their rows.
-
-    weight = row weights (e.g. 1 / hours of the stay, so every stay counts the same); the
-    metrics without weights are added as <metric>_unweighted (point values only).
-    The same seed and patients give the same resamples for every model (paired comparisons).
-    A CI is left empty (NaN) if over 5 % of the resamples had no events."""
+    """Metrics with 95 % CI from a patient-level bootstrap.
+    The CI is NaN if more than 5 % of the samples have no event."""
     ranked = _Ranked(y, p)
     w = None if weight is None else np.asarray(weight, float)
     out = dict(ranked(w))
@@ -76,7 +71,7 @@ def evaluate(y, p, patients, n_bootstrap: int = 500, seed: int = 0, weight=None)
 
 
 def reliability(y, p, bins: int = 10, weight=None) -> pd.DataFrame:
-    """Predicted vs observed risk (weighted means) in bins holding equal numbers of rows."""
+    """Mean predicted vs observed risk per quantile bin."""
     d = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float),
                       "w": 1.0 if weight is None else np.asarray(weight, float)})
     d["bin"] = pd.qcut(d["p"], bins, labels=False, duplicates="drop")

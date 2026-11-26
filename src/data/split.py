@@ -1,4 +1,4 @@
-"""Patient-level train / val / test split (all stays of a patient in the same group)."""
+"""Train/val/test split by patient."""
 from __future__ import annotations
 
 from typing import Optional
@@ -21,12 +21,9 @@ def _assign(patients: np.ndarray, fractions: dict, rng) -> dict:
 
 def make_split(stays: pd.DataFrame, fractions: dict, seed: int = 0,
                stratify: Optional[str] = None) -> pd.DataFrame:
-    """Returns stay_id, subject_id, split. Deterministic given seed and the set of patients.
+    """Returns stay_id, subject_id, split.
 
-    stratify=None:        random split of patients.
-    stratify="any_event": patients with at least one outcome event (any `*_event_hour`)
-                          and patients without are split separately, so every group gets
-                          a similar share of patients with events.
+    stratify="any_event" splits patients with and without an event separately.
     """
     rng = np.random.default_rng(seed)
     if stratify is None or stratify is False:

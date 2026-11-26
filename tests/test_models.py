@@ -100,7 +100,7 @@ def test_bootstrap_weights_equal_repeating_patients():
     assert all(a[k] == pytest.approx(b[k]) for k in a)
 
 
-# ------------------------------------------------------------------ end to end
+# end to end
 def write_dataset(path, n=120, seed=0):
     """Invented stays where a falling blood pressure raises the risk."""
     rng = np.random.default_rng(seed)
@@ -185,7 +185,7 @@ def test_leakage_check_and_row_cap(data):
     ds = Dataset(data)
     feat = Featurizer(ds, MCFG["features"], 50)
     assert future_blanked(ds, feat) == 0
-    ds.labels["pred_hour"] -= 1  # a check that cannot fail is useless: let features peek 1 h ahead
+    ds.labels["pred_hour"] -= 1  # make the features look 1 h ahead: the check must fail
     leaky = Featurizer(ds, MCFG["features"], 50)
 
     class Peek:

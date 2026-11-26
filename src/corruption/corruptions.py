@@ -1,23 +1,9 @@
-"""Controlled, reproducible corruptions of the hourly ICU table.
+"""Corruptions of the hourly table, applied before feature extraction.
 
-Agreed design:
-  * Corruptions act on the raw hourly table (stay_id, hour, variables; NaN = not
-    measured), before gap filling / features, so every model sees the same damage.
-  * Sizes (noise, spikes, drift) are in units of the TRAINING-set std of each
-    variable: ``scales = fit_scales(train_hourly)``.
-  * "x % missing" = x % of the *observed* values are removed.
-  * ``variables`` may contain group names from configs/data.yaml
-    (e.g. "blood_pressure" -> sbp, dbp, map).
-  * ``together=[group, ...]``: variables of a group are hit at the same time
-    (e.g. an arterial-line artefact affects sbp, dbp and map together).
-
-Every function is deterministic given ``seed`` and returns a ``CorruptionResult``
-whose ``mask`` marks exactly which cells were changed.
-
-Kinds of damage (from the supervisor meeting of 2026-11-02):
-  missing data        random_missing, block_missing, drop_variables, panel_missing
-  sensor artefacts    spikes, gaussian_noise, drift, sensor_detach
-  manual entry errors entry_error, unit_error
+Sizes are in units of the training std of each variable (fit_scales). Missing fractions
+are fractions of the observed values. `variables` and `together` accept group names
+from configs/data.yaml. Each function returns the corrupted table and a mask of the
+changed cells.
 """
 from __future__ import annotations
 
@@ -34,13 +20,13 @@ from src.config import DataConfig, load_data_config
 
 @dataclass
 class CorruptionResult:
-    data: pd.DataFrame          # corrupted copy of the hourly table (sorted by stay_id, hour)
-    mask: pd.DataFrame          # bool, one column per corrupted variable; True = cell changed
+    data: pd.DataFrame
+    mask: pd.DataFrame  # True = cell changed
     name: str
     params: dict = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
-        """Save changed-cell coordinates + parameters (no values) for reproducibility."""
+        """Saves the changed cells and the parameters (no values)."""
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         m = self.mask.copy()
@@ -56,23 +42,19 @@ class CorruptionResult:
         return self.mask.sum()
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 def _cfg(cfg: Optional[DataConfig]) -> DataConfig:
     return cfg if cfg is not None else load_data_config()
 
 
 def fit_scales(train_hourly: pd.DataFrame, variables: Optional[Sequence[str]] = None,
                cfg: Optional[DataConfig] = None) -> dict:
-    """Per-variable std on the TRAINING split; the unit for all magnitudes."""
+    """Std of each variable on the training split."""
     if variables is None:
         variables = [v for v in _cfg(cfg).dynamic_variables if v in train_hourly]
     return {v: float(train_hourly[v].std()) for v in variables}
 
 
 def _prep(df: pd.DataFrame, variables, default, cfg):
-    """Sort + copy; resolve variables (groups allowed); empty mask."""
     cfg = _cfg(cfg)
     if variables is None:
         variables = [v for v in default if v in df.columns]
@@ -88,7 +70,7 @@ def _prep(df: pd.DataFrame, variables, default, cfg):
 
 
 def _draw(out, variables, frac, rng, together, cfg) -> Dict[str, np.ndarray]:
-    """Which observed cells to hit. Variables in a `together` group share one draw per row."""
+    """Observed cells to hit. Variables of a `together` group share the same draw."""
     n = len(out)
     shared = {}
     for g in together or []:
@@ -114,7 +96,7 @@ def _random_block(rows: np.ndarray, hours: int, rng) -> np.ndarray:
 
 
 def _icu_stays(out):
-    """(stay_id, positions of ICU hours) per stay; positions index `out` (0..n-1)."""
+    """Row positions of the ICU hours of each stay."""
     icu = np.flatnonzero(out["hour"].to_numpy() >= 0)
     for sid, pos in out.iloc[icu].groupby("stay_id").indices.items():
         yield sid, icu[pos]
@@ -124,12 +106,11 @@ def _result(out, mask, name, **params) -> CorruptionResult:
     return CorruptionResult(out, mask, name, params)
 
 
-# ---------------------------------------------------------------------------
 # Missing data
-# ---------------------------------------------------------------------------
+
 def random_missing(df, frac: float, variables=None, together=None, seed: int = 0,
                    cfg=None, **_) -> CorruptionResult:
-    """Remove `frac` of the observed values, at random."""
+    """Removes a fraction `frac` of the observed values at random."""
     out, variables, mask, cfg = _prep(df, variables, _cfg(cfg).measured_variables, cfg)
     hits = _draw(out, variables, frac, np.random.default_rng(seed), together, cfg)
     for v in variables:
@@ -141,7 +122,7 @@ def random_missing(df, frac: float, variables=None, together=None, seed: int = 0
 
 def panel_missing(df, frac: float, panels=("chemistry_panel", "blood_count"), seed: int = 0,
                   cfg=None, **_) -> CorruptionResult:
-    """A whole lab panel is missing (e.g. sample lost): all its tests disappear together."""
+    """All tests of a lab panel go missing together."""
     res = random_missing(df, frac, variables=list(panels), together=list(panels), seed=seed,
                          cfg=cfg)
     res.name, res.params["panels"] = "panel_missing", list(panels)
@@ -150,7 +131,7 @@ def panel_missing(df, frac: float, panels=("chemistry_panel", "blood_count"), se
 
 def block_missing(df, hours: int, variables=None, frac_stays: float = 1.0, seed: int = 0,
                   cfg=None, **_) -> CorruptionResult:
-    """Disconnected monitor: `hours` consecutive ICU hours of the monitor vitals are lost."""
+    """Monitor disconnected: `hours` consecutive hours of monitor vitals are lost."""
     c = _cfg(cfg)
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
     rng = np.random.default_rng(seed)
@@ -169,7 +150,7 @@ def block_missing(df, hours: int, variables=None, frac_stays: float = 1.0, seed:
 
 
 def drop_variables(df, variables: Sequence[str], seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    """Variables never recorded, e.g. ["blood_pressure"] (group) or ["lactate"]."""
+    """Removes whole variables or groups."""
     out, variables, mask, cfg = _prep(df, variables, [], cfg)
     for v in variables:
         mask[v] = out[v].notna().to_numpy()
@@ -181,12 +162,11 @@ def drop_variable(df, variable: str, seed: int = 0, cfg=None, **_) -> Corruption
     return drop_variables(df, [variable], seed=seed, cfg=cfg)
 
 
-# ---------------------------------------------------------------------------
-# Sensor artefacts (sizes in training-std units)
-# ---------------------------------------------------------------------------
+# Sensor artefacts
+
 def gaussian_noise(df, sigma: float, scales: dict = None, variables=None, seed: int = 0,
                    cfg=None, **_) -> CorruptionResult:
-    """Add N(0, (sigma * std_v)^2) to every observed value."""
+    """Adds N(0, (sigma * std)^2) to every observed value."""
     out, variables, mask, cfg = _prep(df, variables, _cfg(cfg).measured_variables, cfg)
     scales = _need_scales(scales, variables)
     rng = np.random.default_rng(seed)
@@ -200,11 +180,8 @@ def gaussian_noise(df, sigma: float, scales: dict = None, variables=None, seed: 
 
 def spikes(df, frac: float, magnitude: float = 5.0, scales: dict = None, variables=None,
            together=None, seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    """Sudden jumps that make no physiological sense: +/- magnitude * std_v.
-
-    With together=["blood_pressure"], sbp/dbp/map jump at the same hour in the same
-    direction (like an arterial-line flush).
-    """
+    """Adds +/- magnitude * std to a fraction `frac` of the observed values.
+    Variables in `together` jump at the same hour in the same direction."""
     out, variables, mask, cfg = _prep(df, variables, _cfg(cfg).measured_variables, cfg)
     scales = _need_scales(scales, variables)
     rng = np.random.default_rng(seed)
@@ -224,7 +201,7 @@ def spikes(df, frac: float, magnitude: float = 5.0, scales: dict = None, variabl
 
 def drift(df, slope: float, scales: dict = None, variables=None, frac_stays: float = 1.0,
           seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    """Sensor drift: from a random ICU hour on, add slope * std_v per hour elapsed."""
+    """From a random hour on, adds slope * std per hour."""
     c = _cfg(cfg)
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
     scales = _need_scales(scales, variables)
@@ -245,11 +222,8 @@ def drift(df, slope: float, scales: dict = None, variables=None, frac_stays: flo
 
 def sensor_detach(df, hours: int, variables=("spo2", "heart_rate"), mode: str = "floor",
                   frac_stays: float = 1.0, seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    """Badly attached / detached sensor: values are *wrong*, not missing (no alarm flag).
-
-    mode="floor":  readings fall to the bottom of the plausible range (e.g. SpO2 ~ 1 %)
-    mode="freeze": the last reading before the block is repeated (frozen signal)
-    """
+    """Detached sensor: values go to the bottom of the range ("floor") or repeat the
+    last reading ("freeze")."""
     if mode not in ("floor", "freeze"):
         raise ValueError("mode must be 'floor' or 'freeze'")
     c = _cfg(cfg)
@@ -282,9 +256,8 @@ def sensor_detach(df, hours: int, variables=("spo2", "heart_rate"), mode: str = 
                    seed=seed, variables=variables)
 
 
-# ---------------------------------------------------------------------------
-# Manual data-entry errors
-# ---------------------------------------------------------------------------
+# Manual entry errors
+
 def _swap_digits(x: float, rng) -> float:
     s = f"{abs(x):.1f}"
     int_part, dec = s.split(".")
@@ -300,12 +273,7 @@ def _swap_digits(x: float, rng) -> float:
 
 def entry_error(df, frac: float, kind: str = "decimal", variables=None, seed: int = 0,
                 cfg=None, **_) -> CorruptionResult:
-    """Typing mistakes on manually entered values.
-
-    kind="decimal":    decimal point misplaced (value x10 or /10)
-    kind="digit_swap": two neighbouring digits swapped (e.g. 37.2 -> 73.2)
-    Default variables: manual entries (temperature, GCS) + labs.
-    """
+    """Typing errors: misplaced decimal point (x10 or /10) or two swapped digits."""
     if kind not in ("decimal", "digit_swap"):
         raise ValueError("kind must be 'decimal' or 'digit_swap'")
     c = _cfg(cfg)
@@ -327,7 +295,7 @@ def entry_error(df, frac: float, kind: str = "decimal", variables=None, seed: in
 
 def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int = 0,
                cfg=None, **_) -> CorruptionResult:
-    """Whole stays recorded in the wrong unit (default: temperature in °F instead of °C)."""
+    """Whole stays recorded in the wrong unit (temperature in F instead of C)."""
     convert: Dict[str, Callable] = {"temperature": lambda c: c * 9 / 5 + 32}
     out, variables, mask, cfg = _prep(df, [variable], [], cfg)
     rng = np.random.default_rng(seed)
@@ -339,14 +307,9 @@ def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int =
     return _result(out, mask, "unit_error", frac_stays=frac_stays, seed=seed, variable=variable)
 
 
-# ---------------------------------------------------------------------------
-# Keep flags that are built from readings consistent with the damaged readings
-# ---------------------------------------------------------------------------
 def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> CorruptionResult:
-    """Inputs with `depends_on` in the config (e.g. arterial_line <- blood_pressure readings,
-    gcs_verbal_unscorable <- gcs) are updated where the corruption removed the readings they
-    are based on: a flag is kept only if a reading remains in the last `hold_hours` hours.
-    Lost flags become 0 (flag kinds) or NaN (others); the change is added to the mask."""
+    """Updates inputs with `depends_on` (e.g. arterial_line) when the readings they come
+    from were removed."""
     out = res.data
     before = before.sort_values(["stay_id", "hour"]).reset_index(drop=True)
     for var in [c for c in out.columns if c not in ("stay_id", "hour")]:
@@ -379,7 +342,6 @@ def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> 
 
 
 def _synced(fn):
-    """Wrap a corruption so flags built from readings follow the damaged readings."""
     import functools
 
     @functools.wraps(fn)
@@ -394,9 +356,6 @@ for _name in ["random_missing", "panel_missing", "block_missing", "drop_variable
     globals()[_name] = _synced(globals()[_name])
 
 
-# ---------------------------------------------------------------------------
-# Registry / composition
-# ---------------------------------------------------------------------------
 CORRUPTIONS: Dict[str, Callable[..., CorruptionResult]] = {
     "random_missing": random_missing,
     "panel_missing": panel_missing,
@@ -418,18 +377,14 @@ def apply(df: pd.DataFrame, name: str, **params) -> CorruptionResult:
 
 def compose(df: pd.DataFrame, steps: Sequence[tuple], seed: int = 0,
             cfg: Optional[DataConfig] = None) -> CorruptionResult:
-    """Apply several corruptions in order; step i uses seed + i. Masks are OR-ed.
-
-    Tip: put missing-data steps before value corruptions, so noise only hits
-    values that are still there.
-    """
+    """Applies several corruptions in order (step i uses seed + i)."""
     out = df.sort_values(["stay_id", "hour"]).reset_index(drop=True)
     cols = [v for v in _cfg(cfg).dynamic_variables if v in out.columns]
     total = pd.DataFrame(False, index=out.index, columns=cols)
     for i, (name, params) in enumerate(steps):
         res = apply(out, name, seed=seed + i, cfg=cfg, **params)
         out = res.data
-        for c in res.mask.columns:  # e.g. a flag of a group switched off in the config
+        for c in res.mask.columns:
             if c not in total:
                 total[c] = False
         total[res.mask.columns] |= res.mask

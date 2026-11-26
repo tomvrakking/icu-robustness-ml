@@ -1,9 +1,6 @@
-"""Check the downloaded MIMIC-IV files before a long run (prints no patient data).
+"""Check the MIMIC-IV files (checksums, columns, item ids) before a long run.
 
     python -m src.data.check_raw --mimic-dir data/raw/mimiciv/3.1
-
-Files present and complete, expected columns, and every item id of configs/data.yaml present
-in the MIMIC dictionaries (d_items, d_labitems).
 """
 from __future__ import annotations
 
@@ -64,7 +61,7 @@ def check_files(mimic_dir: Path) -> list:
 
 
 def check_items(mimic_dir: Path, cfg: DataConfig) -> list:
-    """Item ids of the config that the dictionaries do not know, or know in another table."""
+    """Item ids missing from d_items / d_labitems or linked to another table."""
     d = pd.read_csv(mimic_dir / "icu/d_items.csv.gz", usecols=["itemid", "linksto"])
     linksto = d.set_index("itemid")["linksto"].to_dict()
     labs = set(pd.read_csv(mimic_dir / "hosp/d_labitems.csv.gz", usecols=["itemid"])["itemid"])
@@ -83,7 +80,6 @@ def check_items(mimic_dir: Path, cfg: DataConfig) -> list:
         ids = list(s.get("itemids", []))
         for comp in (s.get("components") or {}).values():
             ids += comp
-        # `subtract` items (irrigant in) come from outputevents as well
         for i in ids + list(s.get("subtract", [])):
             if s["source"] == "lab":
                 if i not in labs:
@@ -96,7 +92,7 @@ def check_items(mimic_dir: Path, cfg: DataConfig) -> list:
 
 
 def check(mimic_dir: Path, cfg: DataConfig) -> tuple:
-    """(problems that must be fixed, warnings about item ids)"""
+    """Returns (problems, warnings)."""
     problems = check_files(Path(mimic_dir))
     return problems, ([] if problems else check_items(Path(mimic_dir), cfg))
 

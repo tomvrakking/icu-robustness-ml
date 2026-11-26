@@ -1,12 +1,9 @@
-"""Whole pipeline in one command: check files, build the dataset, leakage checks, train.
+"""Run the whole pipeline: check files, build dataset, leakage checks, train.
 
     python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name trial --sample-patients 2000
-    python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full
 
-Prints aggregates only. If a step crashes, only the error type and code lines are printed:
-Python's own error messages can contain patient values. Use --show-errors to see them
-yourself, and do not share that output.
-Outputs: data/processed/<name>, data/results/<name>, event cache data/interim/<name>.
+Errors only show the type and line, since messages can contain patient values
+(use --show-errors to see them).
 """
 from __future__ import annotations
 
@@ -36,7 +33,7 @@ def peak_gb() -> float:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--mimic-dir", type=Path, required=True)
-    p.add_argument("--name", required=True, help="name of the output folders, e.g. trial or full")
+    p.add_argument("--name", required=True, help="name of the output folders")
     p.add_argument("--data-root", type=Path, default=REPO_ROOT / "data")
     p.add_argument("--sample-patients", type=int, default=None)
     p.add_argument("--models", nargs="+", default=["lr", "lightgbm", "ebm"])
@@ -47,8 +44,8 @@ def main(argv=None) -> int:
     p.add_argument("--cache", type=Path, default=None)
     p.add_argument("--skip-build", action="store_true", help="reuse data/processed/<name>")
     p.add_argument("--skip-leakage", action="store_true")
-    p.add_argument("--test", action="store_true", help="also score the test patients (final results only)")
-    p.add_argument("--show-errors", action="store_true", help="full error messages (may show patient values)")
+    p.add_argument("--test", action="store_true", help="also score the test set")
+    p.add_argument("--show-errors", action="store_true", help="full error messages")
     a = p.parse_args(argv)
 
     if os.sep in a.name or a.name in (".", ".."):

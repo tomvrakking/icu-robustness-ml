@@ -1,9 +1,6 @@
-"""Event-time functions for prediction targets.
+"""Event time of each outcome, in hours since ICU admission (NaN = no event).
 
-Each function returns, per stay, the time of the event in hours since ICU
-admission (NaN = no event). Which function an outcome uses is set by
-`outcomes.<name>.event` in configs/data.yaml. To add an outcome, add an entry
-there and, if no existing function fits, register a new one with @event.
+The function used is set by `outcomes.<name>.event` in configs/data.yaml.
 """
 from __future__ import annotations
 
@@ -25,14 +22,14 @@ def event(name: str):
 
 
 def _hours(t: pd.Series, stays: pd.DataFrame) -> pd.Series:
-    """Event timestamps indexed by stay_id -> hours since intime, aligned with `stays`."""
+    """Timestamps per stay_id to hours since intime."""
     t = stays["stay_id"].map(t)
     return ((t - stays["intime"]) / pd.Timedelta(hours=1)).astype(float)
 
 
 @event("first_input")
 def first_input(mimic_dir: Path, stays: pd.DataFrame, itemids, **_) -> pd.Series:
-    """First start of any of `itemids` in icu/inputevents (amount > 0, not rewritten)."""
+    """First start of one of `itemids` in inputevents (amount > 0, not rewritten)."""
     ie = read_filtered(Path(mimic_dir) / "icu/inputevents.csv.gz",
                        ["stay_id", "starttime", "itemid", "amount", "statusdescription"],
                        set(itemids), ["starttime"], ids=("stay_id", stays["stay_id"]))
@@ -42,8 +39,8 @@ def first_input(mimic_dir: Path, stays: pd.DataFrame, itemids, **_) -> pd.Series
 
 @event("death")
 def death(mimic_dir: Path, stays: pd.DataFrame, max_hours_after_discharge=None, **_) -> pd.Series:
-    """In-hospital death time (admissions.deathtime). With `max_hours_after_discharge`, a death
-    later than that after ICU discharge does not count (NaN = survival for this stay)."""
+    """In-hospital death. Deaths later than `max_hours_after_discharge` after ICU discharge
+    count as survival."""
     hours = ((stays["deathtime"] - stays["intime"]) / pd.Timedelta(hours=1)).astype(float)
     if max_hours_after_discharge is not None:
         late = stays["deathtime"] > stays["outtime"] + pd.Timedelta(hours=max_hours_after_discharge)
@@ -52,7 +49,7 @@ def death(mimic_dir: Path, stays: pd.DataFrame, max_hours_after_discharge=None, 
 
 
 def compute_event_hours(mimic_dir: Path, stays: pd.DataFrame, outcomes: dict) -> pd.DataFrame:
-    """One column `<outcome>_event_hour` per configured outcome."""
+    """One column <outcome>_event_hour per outcome."""
     out = pd.DataFrame(index=stays.index)
     for name, spec in outcomes.items():
         params = {k: v for k, v in spec.items() if k not in ("event", "horizons")}

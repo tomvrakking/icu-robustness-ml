@@ -1,38 +1,32 @@
-# Settings of the summary-feature models (logistic regression, LightGBM, EBM).
-# The settings used are saved next to the results.
+# Model settings. A copy is saved with the results.
 
 seed: 0
 
-# How prediction times are weighted, in training AND evaluation. Every at-risk hour of every
-# stay is always used. none = every hour counts once, so longer stays weigh more (chosen
-# 2026-11-25). stay = each stay has the same total weight (1 / its at-risk hours); NOT
-# recommended: stays with an early event then get few, heavily weighted rows (event rate x10).
+# none = every hour counts once. stay = each stay gets the same total weight
+# (not used: it inflated the event rate about 10x).
 weighting: none
 
-# One row per prediction time T, computed only from hours before T (bins h < T).
 features:
-  window_hours: 24       # recent window; null = no recent-window features
-  full_history: true     # also summarise everything since hospital arrival
-  window_stats: [mean, min, max, count, delta]   # delta = latest minus earliest value in the window
+  window_hours: 24       # null = no window features
+  full_history: true     # stats since hospital arrival
+  window_stats: [mean, min, max, count, delta]   # delta = last - first
   history_stats: [mean, min, max]
-  indicators: true       # hours since last measurement (and `count` above)
-  # The latest value is always included. With full_history: false it must fall in the window.
+  indicators: true       # hours since last value and counts
 
 training:
-  max_train_rows: 2000000   # random cap per task, keeps the event rate; null = all rows
-  max_tuning_rows: 300000   # validation rows used for early stopping / hyperparameters; scoring uses all
-  chunk_stays: 2000         # stays processed at a time (memory)
+  max_train_rows: 2000000   # random subset per task; null = all
+  max_tuning_rows: 300000   # validation rows for tuning
+  chunk_stays: 2000
 
-# Hyperparameters in a list are chosen on the validation patients (log loss).
-# No class weights: they would distort the predicted probabilities (calibration).
+# Lists are tuned on validation log loss. No class weights (calibration).
 models:
   lr:
-    C: [0.00001, 0.0001, 0.001, 0.01, 0.1]   # first run picked 0.001, the edge of the old grid
-    clip_sd: 10             # standardised inputs are clipped to +-10 training std; null = off
+    C: [0.00001, 0.0001, 0.001, 0.01, 0.1]
+    clip_sd: 10             # clip at +-10 std
     max_iter: 500
   lightgbm:
     learning_rate: 0.05
-    n_estimators: 2000      # stopped early on validation log loss
+    n_estimators: 2000
     early_stopping_rounds: 50
     num_leaves: 31
     min_child_samples: 100
@@ -41,13 +35,13 @@ models:
     colsample_bytree: 0.5
     reg_lambda: 1.0
   ebm:
-    max_train_rows: 300000  # extra cap: the EBM is much slower than the others. TO REVISIT
-    interactions: 0         # purely additive: one curve per feature
-    outer_bags: 4           # bags are split by PATIENT (early stopping never sees its patients)
+    max_train_rows: 300000  # EBM is slow. TO REVISIT
+    interactions: 0
+    outer_bags: 4           # split by patient
     max_bins: 256
     max_rounds: 5000
     learning_rate: 0.02
 
 evaluation:
-  n_bootstrap: 500          # patient-level bootstrap for 95 % confidence intervals
+  n_bootstrap: 500
   reliability_bins: 10

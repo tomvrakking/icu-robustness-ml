@@ -1,14 +1,12 @@
-"""Leakage checks on a built dataset (aggregates only).
+"""Leakage checks on a built dataset.
 
     python -m src.evaluation.leakage_checks --data data/processed/full
 
 1. no patient in two splits
-2. future blanked: erasing everything from hour T on leaves the features at T unchanged
-3. no outcome column among the inputs
-4. shuffled labels: a model trained on shuffled outcomes must score about 0.5 AUROC
-                      on average (single repeats vary a lot with few patients)
-5. strongest single features: one feature alone with a near-perfect AUROC is suspicious
-Passing does not prove there is no leakage (e.g. wrong timestamps in MIMIC itself).
+2. removing data from hour T on does not change the features at T
+3. no outcome column in the inputs
+4. shuffled labels give an AUROC around 0.5
+5. no single feature with a suspiciously high AUROC
 """
 from __future__ import annotations
 
@@ -25,7 +23,7 @@ from src.models.train import DEFAULT_MODEL_CONFIG, Dataset, Featurizer, cap_rows
 
 
 def future_blanked(ds: Dataset, feat: Featurizer, n_stays: int = 200, seed: int = 0) -> int:
-    """Number of features that change when all bins >= T are erased (must be 0)."""
+    """Number of features that change when bins >= T are removed (should be 0)."""
     rng = np.random.default_rng(seed)
     one = ds.labels.sample(frac=1, random_state=seed).drop_duplicates("stay_id")
     one = one.iloc[rng.permutation(len(one))[:n_stays]].reset_index(drop=True)
@@ -39,7 +37,7 @@ def future_blanked(ds: Dataset, feat: Featurizer, n_stays: int = 200, seed: int 
 
 
 def single_feature_auroc(X, y, patients, names, top: int = 10, min_patients: int = 10) -> pd.Series:
-    """Only features measured in enough patients with and without the event (else it is chance)."""
+    """Best single features, only among those measured in enough patients."""
     s, patients = {}, np.asarray(patients)
     for i, n in enumerate(names):
         col = X[:, i]

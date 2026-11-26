@@ -43,7 +43,7 @@ def cell(hourly, stay, hour, var):
     return hourly.set_index(["stay_id", "hour"]).loc[(stay, hour), var]
 
 
-# ---------------------------------------------------------------- hourly table
+# hourly table
 def test_hourly_binning_cleaning_and_lab_timing(mimic):
     cfg = base_cfg()
     stays, hourly, _ = build(mimic, cfg)
@@ -53,16 +53,16 @@ def test_hourly_binning_cleaning_and_lab_timing(mimic):
     assert cell(hourly, 100, 2, "heart_rate") == 100                     # 2:00 -> bin 2
     assert cell(hourly, 100, 1, "temperature") == pytest.approx(37, abs=0.01)
     assert cell(hourly, 100, 3, "gcs") == 15 and np.isnan(cell(hourly, 100, 4, "gcs"))
-    # lab placed when the RESULT was available (4:30), not when drawn (1:00)
+    # lab placed when the result was available (4:30), not when drawn (1:00)
     assert np.isnan(cell(hourly, 100, 1, "lactate")) and cell(hourly, 100, 4, "lactate") == 2.0
     assert cell(hourly, 100, -5, "creatinine") == pytest.approx(1.1)
-    # history starts at hospital arrival: ED 12.5 h before ICU (-> 13 whole hours), admission 2 h
+    # history starts at hospital arrival: ED 12.5 h before ICU (13 h), admission 2 h
     assert hourly.groupby("stay_id").hour.min().to_dict() == {100: -13, 200: -2}
     assert hourly.groupby("stay_id").hour.max().to_dict() == {100: 29, 200: 9}
 
 
 def test_future_data_cannot_change_the_past(tmp_path):
-    """Adding data after hour 6 (incl. a lab DRAWN at 2:00 but stored at 6:30)
+    """Adding data after hour 6 (incl. a lab drawn at 2:00 but stored at 6:30)
     must leave every bin before hour 6 unchanged."""
     cfg = base_cfg()
     a = build(write_fake_mimic(tmp_path / "a"), cfg)[1]
@@ -74,7 +74,7 @@ def test_future_data_cannot_change_the_past(tmp_path):
     assert not a.equals(b)
 
 
-# ---------------------------------------------------------------- labels
+# labels
 def test_fixed_history_window(mimic):
     cfg = cfg_with(timing__history_start=24)
     stays, hourly, _ = build(mimic, cfg)
@@ -114,7 +114,7 @@ def test_max_prediction_hour(mimic):
     assert lab.pred_hour.max() == 12
 
 
-# ---------------------------------------------------------------- cohort / split
+# cohort / split
 def test_cohort_options(mimic):
     cfg = cfg_with(cohort__exclude_vaso_before_hour=4)
     stays, counts = apply_cohort(load_stays(mimic, cfg), cfg)
@@ -228,7 +228,7 @@ def test_treatments_group(mimic):
 
 
 def test_treatments_cannot_leak_the_future(tmp_path):
-    """Records ending, starting or CHARTED after hour 6 must not change anything before hour 6
+    """Records ending, starting or charted after hour 6 must not change anything before hour 6
     (incl. a bolus started at 2:00 but charted at 6:30, and a late ventilator entry)."""
     cfg = treat_cfg()
     a = build(write_fake_mimic(tmp_path / "a"), cfg)[1]
@@ -305,7 +305,7 @@ def test_patient_sample_gives_the_same_rows_as_the_full_build(mimic):
     assert len(load_stays(mimic, cfg, sample_patients=99)) == 2
 
 
-# ------------------------------------------------------------- full-data build
+# full-data build
 def test_batched_build_equals_direct_build_and_cache_is_reused(mimic, tmp_path, capsys):
     from src.data.build_dataset import build as build_all
     cfg = base_cfg()
@@ -382,7 +382,7 @@ def test_stay_without_end_time_is_left_out(mimic, tmp_path):
     assert pd.read_parquet(tmp_path / "o/stays.parquet")["stay_id"].tolist() == [100]
 
 
-# ---------------------------------------------------------------- decisions of 2026-11-25
+# cohort and outcome choices
 def test_default_drops_stays_already_on_vasopressors(mimic):
     cfg = load_data_config()
     stays, counts = apply_cohort(load_stays(mimic, cfg), cfg)

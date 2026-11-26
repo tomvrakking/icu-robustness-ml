@@ -1,16 +1,7 @@
-"""Result figures of one run (aggregates only, no single patient is shown).
+"""Result figures of one run: cohort flow, metrics, ROC/PR curves, calibration, comparisons.
 
     python -m src.visualization.results --data data/processed/full --results data/results/full \
-        [--compare data/results/full_no_outcome/compare_vs_full_val.csv ...] [--split val]
-
-Writes to data/figures/results/<run name>/ (git-ignored; aggregate figures, but check cell
-sizes before sharing outside the team):
-  cohort_flow.png         ICU stays left after each cohort rule
-  metrics_forest.png      AUROC / AUPRC / Brier with 95 % CI per task and model
-  roc_pr_curves.png       ROC and precision-recall curves per task
-  calibration.png         predicted vs observed risk + distribution of predictions
-  compare_<name>.png      paired differences between two runs (one per --compare file)
-Curves and calibration use the row weights of the run (w), like the metrics.
+        [--compare data/results/full_no_outcome/compare_vs_full_val.csv]
 """
 from __future__ import annotations
 
@@ -30,7 +21,7 @@ from sklearn.metrics import precision_recall_curve, roc_curve  # noqa: E402
 INK, INK2, MUTED = "#0b0b0b", "#52514e", "#8a8984"
 GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
 MODELS = {"lr": ("Logistic regression", "#2a78d6"), "lightgbm": ("LightGBM", "#eb6834"),
-          "ebm": ("EBM", "#1baf7a")}  # categorical slots 1-3: validated for every pair
+          "ebm": ("EBM", "#1baf7a")}
 STEP_LABELS = {"all stays": "all ICU stays", "age": "aged 18 or over",
                "ICU stay longer than first prediction hour": "ICU stay longer than 4 h",
                "first ICU stay only": "first ICU stay only",
@@ -88,7 +79,7 @@ def _model_legend(models, extra=()):
     return h + list(extra)
 
 
-# ---------------------------------------------------------------- 1. cohort flow
+# cohort flow
 def cohort_flow(data: Path, out: Path) -> Path:
     steps = pd.read_csv(data / "cohort_steps.csv")
     stays = pd.read_parquet(data / "stays.parquet", columns=["stay_id", "subject_id"])
@@ -115,9 +106,9 @@ def cohort_flow(data: Path, out: Path) -> Path:
     return _save(fig, out / "cohort_flow.png", "Cohort: ICU stays left after each rule", note)
 
 
-# ---------------------------------------------------------------- forests (5 and 11)
+# forests
 def _ordered(d: pd.DataFrame) -> pd.DataFrame:
-    """Tasks in file order, models in the fixed MODELS order (colour follows the model)."""
+    """Sort by task, then by model in MODELS order."""
     tasks = {t: i for i, t in enumerate(dict.fromkeys(d["task"]))}
     models = {x: i for i, x in enumerate(MODELS)}
     key = d["task"].map(tasks) * 100 + d["model"].map(models).fillna(99)
@@ -125,7 +116,7 @@ def _ordered(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def _forest(ax, d, value, lo, hi, hollow=None, zero=None, ref=None):
-    """One row per (task, model), tasks separated by a gap. Returns y positions per task."""
+    """One row per task and model. Returns the y positions per task."""
     y, ticks, centres = 0.0, [], {}
     for task, g in d.groupby("task", sort=False):
         ys = []
@@ -187,7 +178,7 @@ def metrics_forest(results: Path, out: Path, split: str = "val") -> Path:
                  f"Run: {results.name}. Lines: 95 % CI. Weighting: {m['weighting'].iloc[0] if 'weighting' in m else 'none'}.")
 
 
-# ---------------------------------------------------------------- 6. ROC / PR
+# ROC / PR
 def _predictions(results: Path, split: str):
     for f in sorted(results.glob(f"*/*/predictions_{split}.parquet")):
         yield f.parent.parent.name, f.parent.name, f
@@ -212,7 +203,7 @@ def roc_pr_curves(results: Path, out: Path, split: str = "val") -> Path:
             prec, rec, _ = precision_recall_curve(d["y"], d["p"], sample_weight=w)
             c = model_colour(m)
             ax_roc.plot(grid, np.interp(grid, fpr, tpr), color=c, linewidth=2, label=model_label(m))
-            # recall is decreasing: interpolate on the reversed arrays
+            # recall is decreasing, so reverse before interpolating
             ax_pr.plot(grid, np.interp(grid, rec[::-1], prec[::-1]), color=c, linewidth=2,
                        label=model_label(m))
             ww = np.ones(len(d)) if w is None else w
@@ -235,15 +226,13 @@ def roc_pr_curves(results: Path, out: Path, split: str = "val") -> Path:
                  f"Run: {results.name}. Rows weighted like the metrics (weighting: none = every hour counts once). AUROC/AUPRC values with CIs: metrics_forest.png.")
 
 
-# ---------------------------------------------------------------- 7. calibration
-CAL_EDGES = np.geomspace(1e-4, 1, 21)   # log-spaced risk bins: most predictions are below 5 %
-CAL_MIN_ROWS = 200                       # bins with fewer prediction times are not drawn
+# calibration
+CAL_EDGES = np.geomspace(1e-4, 1, 21)  # most predictions are below 5 %
+CAL_MIN_ROWS = 200
 
 
 def calibration_bins(y, p, w=None, edges=CAL_EDGES, min_rows=CAL_MIN_ROWS) -> pd.DataFrame:
-    """Weighted mean predicted vs observed risk per bin of predicted risk, with a 95 % interval
-    of the observed rate (normal approximation, on rows; patients are correlated, so it is
-    a lower bound on the uncertainty)."""
+    """Predicted vs observed risk per bin, with a normal 95 % interval (on rows, so too narrow)."""
     d = pd.DataFrame({"y": np.asarray(y, float), "p": np.asarray(p, float),
                       "w": 1.0 if w is None else np.asarray(w, float)})
     d["bin"] = np.clip(np.digitize(d["p"].clip(lower=edges[0]), edges) - 1, 0, len(edges) - 2)
@@ -272,7 +261,7 @@ def calibration(results: Path, out: Path, split: str = "val") -> Path:
             d = pd.read_parquet(results / task / m / f"predictions_{split}.parquet")
             w = d["w"].to_numpy() if "w" in d else None
             b = calibration_bins(d["y"], d["p"], w)
-            b = b[b["observed"] > 0]  # log axis: bins without events cannot be drawn
+            b = b[b["observed"] > 0]  # log axis
             c = model_colour(m)
             ax.vlines(b["predicted"], b["lo"].clip(lower=lo_lim), b["hi"], color=c, linewidth=1.2,
                       alpha=0.6, zorder=2)
@@ -311,7 +300,7 @@ def calibration(results: Path, out: Path, split: str = "val") -> Path:
                  "Bottom: how many predictions fall at each risk level.")
 
 
-# ---------------------------------------------------------------- 11. run comparison
+# run comparison
 def compare_forest(compare_csv: Path, out: Path) -> Path:
     d = pd.read_csv(compare_csv)
     other = compare_csv.parent.name

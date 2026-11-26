@@ -1,14 +1,8 @@
-"""Train and evaluate the summary-feature models.
+"""Train and evaluate the models on the summary features.
 
-    python -m src.models.train --data data/processed/full --out data/results/full
-        [--models lr lightgbm ebm] [--tasks vaso_4h ...] [--test]
+    python -m src.models.train --data data/processed/full --out data/results/full [--test]
 
-Scores are on the VALIDATION patients. --test also scores the test patients: keep it for
-final results, so that choices are never made on the test set.
-Validation also serves for early stopping / hyperparameters, so its scores are slightly optimistic.
-
---out (git-ignored, never share models or predictions): metrics.csv, reliability.csv and, per
-task and model, the fitted bundle (.joblib) and row-level predictions (.parquet).
+Scores are on validation unless --test is given (only use it for the final results).
 """
 from __future__ import annotations
 
@@ -30,7 +24,7 @@ DEFAULT_MODEL_CONFIG = REPO_ROOT / "configs" / "models.yaml"
 
 
 class Dataset:
-    """Tables written by src.data.build_dataset, with the settings they were built with."""
+    """Tables written by build_dataset."""
 
     def __init__(self, path: Path):
         path = Path(path)
@@ -45,10 +39,7 @@ class Dataset:
         self.variables = [v for v in self.cfg.dynamic_variables if v in self.hourly]
 
     def rows(self, task: str, part: str, weighting: str = "none") -> pd.DataFrame:
-        """Prediction times at risk for `task` in one split: stay_id, subject_id, pred_hour, y, w.
-
-        w = row weight (mean 1). weighting="stay": 1 / at-risk hours of the stay, so every
-        stay has the same total weight; "none": 1."""
+        """At-risk prediction times of one split, with label y and weight w."""
         sp = self.split[self.split["split"] == part]
         d = self.labels[["stay_id", "pred_hour", task]].dropna().merge(
             sp[["stay_id", "subject_id"]], on="stay_id", how="inner")
@@ -67,8 +58,7 @@ def row_weights(stay_id: pd.Series, weighting: str) -> np.ndarray:
 
 
 def cap_rows(d: pd.DataFrame, n, seed: int) -> pd.DataFrame:
-    """Uniform random subset, so the event rate stays the same on average (weights are kept:
-    they were computed on all rows, so long stays keep their share)."""
+    """Random subset of at most n rows."""
     if n is None or len(d) <= n:
         return d
     keep = np.sort(np.random.default_rng(seed).choice(len(d), int(n), replace=False))
@@ -76,7 +66,7 @@ def cap_rows(d: pd.DataFrame, n, seed: int) -> pd.DataFrame:
 
 
 class Featurizer:
-    """Rows -> matrix. Fitted on training stays; `hourly` can be a corrupted table."""
+    """Builds the feature matrix (hourly can be a corrupted table)."""
 
     def __init__(self, ds: Dataset, settings: dict, chunk_stays: int):
         self.settings, self.chunk_stays, self.variables = settings, chunk_stays, ds.variables
@@ -91,7 +81,7 @@ class Featurizer:
 
 def predict_rows(ds: Dataset, feat: Featurizer, rows: pd.DataFrame, models: dict,
                  max_rows: int = 200_000) -> dict:
-    """Probabilities of several models, a slice of rows at a time (memory)."""
+    """Predictions of each model, computed in slices to save memory."""
     out = {m: np.empty(len(rows)) for m in models}
     for a in range(0, len(rows), max_rows):
         X = feat(ds.hourly, ds.static, rows.iloc[a:a + max_rows])
@@ -143,7 +133,7 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
                                        weight=None if weighting in (None, "none") else d["w"])
                            .assign(task=task, model=name, split=part))
             print(f"  scored {len(d)} {part} rows in {time.time() - t0:.0f}s", flush=True)
-        # saved after every task, so an interruption does not lose finished ones
+        # save after each task in case the run is interrupted
         pd.DataFrame(results).to_csv(out / "metrics.csv", index=False)
         pd.concat(rel).to_csv(out / "reliability.csv", index=False)
     res = pd.DataFrame(results)
@@ -163,7 +153,7 @@ def main() -> None:
     a.add_argument("--config", type=Path, default=DEFAULT_MODEL_CONFIG)
     a.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
     a.add_argument("--tasks", nargs="+", default=None)
-    a.add_argument("--test", action="store_true", help="also score the test patients (final results only)")
+    a.add_argument("--test", action="store_true", help="also score the test set")
     a = a.parse_args()
     ds = Dataset(a.data)
     tasks = a.tasks or ds.cfg.label_columns

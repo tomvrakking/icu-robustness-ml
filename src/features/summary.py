@@ -1,11 +1,7 @@
-"""Summary features of each prediction time, for LR / LightGBM / EBM.
+"""Summary features at each prediction time T, using only bins h < T.
 
-A prediction at hour T reads the hourly table up to row T-1 (bins h < T) and nothing later.
-Features are computed from the hourly table itself, so a corrupted table gives corrupted
-features through exactly the same code.
-
-Names: <variable>__last, __since, __w<stat> (recent window), __h<stat> (since arrival).
-NaN = nothing measured. Gap filling is left to each model.
+Per variable: __last, __since, __w<stat> (last window_hours) and __h<stat> (since arrival).
+NaN = never measured.
 """
 from __future__ import annotations
 
@@ -48,11 +44,9 @@ def feature_names(variables: list, s: dict) -> List[str]:
     return TIME_FEATURES + [n for v in variables for n in variable_feature_names(v, s)]
 
 
-# ---------------------------------------------------------------------------
-# Backward-looking building blocks. `pos` = row number within the stay.
-# ---------------------------------------------------------------------------
+# Helpers below only look backward. `pos` is the row number within the stay.
 def _shift(x: np.ndarray, pos: np.ndarray, k: int) -> np.ndarray:
-    """Value k hours earlier in the same stay (NaN before the stay starts)."""
+    """Value k rows earlier in the same stay."""
     out = np.full(len(x), np.nan)
     if k < len(x):
         out[k:] = x[:len(x) - k]
@@ -61,7 +55,7 @@ def _shift(x: np.ndarray, pos: np.ndarray, k: int) -> np.ndarray:
 
 
 def _window(x: np.ndarray, pos: np.ndarray, width: int, op) -> np.ndarray:
-    """op over the last `width` rows incl. the current one; op(older, newer), overlaps allowed."""
+    """Applies op over the last `width` rows (doubling, so O(log width) passes)."""
     cur, n = x.astype(np.float64), 1
     while n < width:
         k = min(n, width - n)
@@ -94,7 +88,7 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
     filled = np.where(ok, x, 0.0)
     total, number = _cumulative(filled, pos), _cumulative(ok.astype(np.float64), pos)
 
-    # latest value and its age; the last bin before T counts as 1 hour old
+    # last value and its age (the bin just before T is 1 h old)
     idx = np.where(ok, np.arange(len(x)), -1)
     last_i = np.maximum.accumulate(idx) if len(idx) else idx
     start = np.arange(len(x)) - pos
@@ -132,9 +126,8 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
     return np.column_stack([c[rows].astype(np.float32) for c in cols])
 
 
-# ---------------------------------------------------------------------------
 def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict) -> np.ndarray:
-    """Feature matrix for keys (stay_id, pred_hour), in the order of keys."""
+    """Features for the rows of keys (stay_id, pred_hour)."""
     stay, hour = hourly["stay_id"].to_numpy(), hourly["hour"].to_numpy()
     new = np.r_[True, stay[1:] != stay[:-1]]
     first = np.flatnonzero(new)
@@ -161,7 +154,7 @@ def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict) -
 
 def build_features(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, settings: dict,
                    static: Optional[np.ndarray] = None, chunk_stays: int = 2000) -> np.ndarray:
-    """float32 matrix (len(keys), features); `static` (same rows as keys) is appended."""
+    """Feature matrix, with the static columns appended at the end."""
     check_settings(settings)
     names = feature_names(variables, settings)
     n_static = 0 if static is None else static.shape[1]
@@ -188,7 +181,7 @@ def _chunks(hourly, keys, chunk_stays) -> Iterator[tuple]:
 
 
 class StaticEncoder:
-    """Numbers as they are, categories one-hot. Categories come from the TRAINING stays."""
+    """One-hot encodes categorical static inputs (categories from the training stays)."""
 
     def fit(self, static: pd.DataFrame) -> "StaticEncoder":
         cols = [c for c in static.columns if c != "stay_id"]

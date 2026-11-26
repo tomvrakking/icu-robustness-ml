@@ -1,9 +1,6 @@
 #!/bin/bash
-# Whole pipeline on Izar (CPU work; the partition requires one GPU per job, it stays unused).
-#   sbatch --job-name=full slurm/run_all.sbatch full
-#   sbatch --job-name=full_with_outcome --dependency=afterok:<id> slurm/run_all.sbatch \
-#          full_with_outcome --enable outcome_related --cache data/interim/full
-# Arguments: <name> [extra run_all options]. Logs: data/logs/<job name>_<job id>.out
+# Runs src.run_all on Izar (the GPU is not used but the partition needs one).
+#   sbatch --job-name=full slurm/run_all.sbatch full [run_all options]
 #SBATCH --account=master
 #SBATCH --partition=gpu
 #SBATCH --qos=normal

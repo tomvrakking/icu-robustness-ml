@@ -1,55 +1,31 @@
-# Study design for the hourly ICU dataset (MIMIC-IV v2.2 item ids).
-# Changing this file + rerunning src.data.build_dataset gives a new dataset;
-# the exact settings used are saved next to the outputs.
-# Items marked TO CONFIRM are open questions for Tilman / Farhad.
+# Dataset settings (MIMIC-IV item ids). A copy is saved with each built dataset.
+# TO CONFIRM = still to discuss with the supervisors.
 
 timing:
-  # History kept for each stay. hospital_arrival = earliest of ED registration and hospital
-  # admission (MIMIC-IV has only LAB results before the ICU; ward/ED vitals are in MIMIC-IV-ED).
-  # A number (e.g. 24) keeps only that many hours before ICU admission instead.
+  # hospital_arrival = first of ED registration and admission (only labs exist before the ICU),
+  # or a number of hours before ICU admission
   history_start: hospital_arrival
-  # When does a record count?  Build both versions to compare model results:
-  #   entered  = when it was typed into the computer (storetime); strict, no look-ahead (default)
-  #   happened = when it happened (chart time / sample drawn / infusion start); optimistic
-  #   python -m src.data.build_dataset ... --time-basis happened --out data/processed/demo_happened
-  # Statics (height, admission weight): under `entered`, unknown unless entered before the
-  # first prediction hour. A treatment's own `known_from: start | charted` overrides this.
+  # entered: a record counts from its storetime (no look-ahead)
+  # happened: from its charttime / starttime (optimistic)
   time_basis: entered
-  first_prediction_hour: 4     # predict every hour from hour 4 ...
-  max_prediction_hour: null    # ... until ICU discharge, or cap e.g. 72 (first 3 days). TO CONFIRM
+  first_prediction_hour: 4     # first prediction at hour 4
+  max_prediction_hour: null    # null = until discharge. TO CONFIRM
 
 cohort:
   min_age: 18
-  first_stay_only: false            # TO CONFIRM (split is by patient either way)
-  exclude_first_careunits: []       # e.g. ["Cardiac Vascular Intensive Care Unit (CVICU)"]. TO CONFIRM
-  # Stays already on vasopressors before the first prediction hour are left out entirely
-  # (they are never at risk for the vaso tasks; decided 2026-11-25). null = keep them.
+  first_stay_only: false            # TO CONFIRM
+  exclude_first_careunits: []       # TO CONFIRM
+  # drop stays already on vasopressors before this hour (null = keep them)
   exclude_vaso_before_hour: 4
 
-# ---------------------------------------------------------------------------
-# INPUTS
-# Every time-varying input says where it comes from (source) and how it is
-# turned into one value per hour (kind):
-#   source: chart (icu/chartevents), lab (hosp/labevents), output (icu/outputevents),
-#           input (icu/inputevents), procedure (icu/procedureevents)
-#   kind:   mean (default)  average of the values in the hour
-#           sum             total in the hour (e.g. urine mL); `subtract` items are counted negative
-#           components      sum of several items, only when all are present (GCS)
-#           text_map        text value mapped to a number (last value in the hour)
-#           charted_flag    1 while the item keeps being charted (gap <= hold_hours), else 0
-#           active          1 in every hour a treatment runs (from when it is KNOWN), else 0
-#           amount          volume counted in the hour the infusion ended (total known only then)
-#           balance         fluids in (input, mL) minus everything out (output), per hour
-# range = plausible values; anything outside is a recording error and is dropped BEFORE
-# corruption, so the clean table is clean.
-# Left out on purpose: diagnosis codes (assigned at discharge = future information), drug blood
-# levels, alarm limits, line dressings, nursing questionnaires; race, insurance, language and
-# marital status (fairness; not physiology).
-# ---------------------------------------------------------------------------
-
-# Always inputs: physiological measurements.
+# Inputs. source = table (chart, lab, output, input, procedure),
+# kind = how values are turned into one value per hour:
+#   mean (default), sum, components (GCS), text_map, charted_flag (1 while charted),
+#   active (1 while a treatment runs), amount (volume when the infusion ends), balance (in - out)
+# Values outside `range` are dropped as recording errors.
+# Not used: diagnosis codes (only known at discharge), race, insurance, language, marital status.
 measurements:
-  # --- vitals & monitoring (chart) ---
+  # vitals
   heart_rate:   {source: chart, itemids: [220045], range: [0, 300]}
   sbp:          {source: chart, itemids: [220179, 220050], range: [0, 300]}   # non-invasive + arterial
   dbp:          {source: chart, itemids: [220180, 220051], range: [0, 200]}
@@ -57,26 +33,25 @@ measurements:
   resp_rate:    {source: chart, itemids: [220210, 224690], range: [0, 80]}
   spo2:         {source: chart, itemids: [220277], range: [1, 100]}
   temperature:  {source: chart, itemids: [223762, 223761], range: [25, 45], fahrenheit_itemids: [223761]}
-  # GCS = eye + verbal + motor. With a breathing tube the patient cannot speak ("No Response-ETT"
-  # is charted as verbal 1): then GCS = eye + motor only (2-10) and gcs_verbal_unscorable = 1.
+  # intubated patients can't get a verbal score: GCS = eye + motor and the flag is 1
   gcs:          {source: chart, kind: components, components: {eye: [220739], verbal: [223900], motor: [223901]},
                  range: [2, 15], unscorable_verbal: ["No Response-ETT"], flag_variable: gcs_verbal_unscorable}
-  gcs_verbal_unscorable: {source: chart, kind: derived_flag, depends_on: [gcs]}   # 1 = verbal not assessable (tube)
+  gcs_verbal_unscorable: {source: chart, kind: derived_flag, depends_on: [gcs]}
   cvp:          {source: chart, itemids: [220074], range: [-10, 50]}          # central venous pressure
   glucose_fingerstick: {source: chart, itemids: [225664], range: [10, 1500]}
   rass:         {source: chart, itemids: [228096], range: [-5, 4]}            # agitation / sedation score
   weight:       {source: chart, itemids: [224639], range: [20, 400]}          # daily weight, kg
-  # --- what the ventilator MEASURES (chart) ---
+  # ventilator measurements
   tidal_volume: {source: chart, itemids: [224685], range: [0, 2000]}          # mL
   minute_volume: {source: chart, itemids: [224687], range: [0, 50]}           # L/min
   peak_pressure: {source: chart, itemids: [224695], range: [0, 100]}          # cmH2O
   plateau_pressure: {source: chart, itemids: [224696], range: [0, 100]}
   mean_airway_pressure: {source: chart, itemids: [224697], range: [0, 60]}
-  # --- urine output (output), mL per hour ---
+  # urine output, mL per hour
   urine_output: {source: output, kind: sum, range: [0, 5000],
                  itemids: [226559, 226560, 226561, 226584, 226563, 226564, 226565, 226567, 226557, 226558, 227489, 226627],
-                 subtract: [227488]}    # GU irrigant volume in
-  # --- labs (lab); same test from two machines merged into one variable ---
+                 subtract: [227488]}    # irrigant
+  # labs
   lactate:      {source: lab, itemids: [50813, 52442, 53154], range: [0, 30]}
   ph:           {source: lab, itemids: [50820], range: [6.5, 8.0]}
   pco2:         {source: lab, itemids: [50818], range: [5, 200]}
@@ -117,35 +92,24 @@ measurements:
   ptt:          {source: lab, itemids: [51275], range: [10, 200]}
   fibrinogen:   {source: lab, itemids: [51214], range: [20, 2000]}
 
-# Inputs that can be switched on/off as a group. Models are trained both ways
-# (supervisors' suggestion). Build commands:
-#   python -m src.data.build_dataset ... --out data/processed/demo                       (defaults below)
-#   python -m src.data.build_dataset ... --out data/processed/demo_no_treat --disable treatments
-#   ... --enable outcome_related    (off by default since 2026-11-25)
-# No-leakage rules enforced in the code:
-#   * no optional input may use an outcome's item ids (vasopressors are never inputs);
-#     fluids in / fluid balance also skip vasopressor infusions
-#   * input/procedure records count only from max(starttime, storetime) (MIMIC is often
-#     charted late); known_from: start would use starttime instead
-# Optional inputs are never corrupted directly; inputs with `depends_on` follow the readings
-# they are built from when a corruption removes those readings.
+# Groups that can be switched on/off (--enable / --disable). They can't use outcome item ids.
+# They are not corrupted directly; inputs with `depends_on` follow the corrupted readings.
 optional_groups:
   treatments:
-    enabled: true   # on by default (decided 2026-11-19); compare with --disable treatments
+    enabled: true
     why: "Clinicians' decisions; can act as shortcuts (e.g. fluid bolus right before vasopressors)."
     variables:
-      # ventilator SETTINGS chosen by clinicians (charted ~every 4 h during ventilation, ~20 min delay)
+      # ventilator settings
       ventilated:   {source: chart, kind: charted_flag, itemids: [223849], exclude_values: [Standby], hold_hours: 6}
       fio2:         {source: chart, itemids: [223835], range: [21, 100], fraction_to_percent: true}
       peep:         {source: chart, itemids: [220339], range: [0, 40]}
       o2_flow:      {source: chart, itemids: [223834], range: [0, 70]}
       sedation:     {source: input, kind: active, itemids: [222168, 221668, 225150]}   # propofol, midazolam, dexmedetomidine
       dialysis:     {source: procedure, kind: active, itemids: [225802, 225803, 225441, 225805]}
-      fluids_in:    {source: input, kind: amount, all_ml_items: true}      # every infusion in mL, except outcome drugs
-      fluid_balance: {source: input, kind: balance}                        # fluids in minus all outputs, mL
+      fluids_in:    {source: input, kind: amount, all_ml_items: true}  # all infusions in mL except vasopressors
+      fluid_balance: {source: input, kind: balance}
   outcome_related:
-    # off by default since 2026-11-25: removing it costs <= 0.002 AUROC (first full run), so the
-    # robustness study uses the version without it. Switch on with --enable outcome_related.
+    # off: removing it cost <= 0.002 AUROC in the first full run
     enabled: false
     why: "Close to the outcomes: inotropes are often started with vasopressors; code status
       'comfort measures only' nearly announces death; arterial lines are often placed before vasopressors."
@@ -154,22 +118,20 @@ optional_groups:
       code_status:   {source: chart, kind: text_map, itemids: [223758],
                       mapping: {"Full code": 0, "DNI (do not intubate)": 1, "DNR (do not resuscitate)": 1,
                                 "DNR / DNI": 1, "Comfort measures only": 2}}
-      # arterial line in place = arterial blood-pressure readings keep coming in (charted hourly,
-      # ~20 min delay). The procedure record (225752) is entered after removal in 98 % of cases.
+      # arterial line = arterial BP still being charted (the procedure record is entered too late)
       arterial_line: {source: chart, kind: charted_flag, itemids: [220050, 220051, 220052], hold_hours: 4,
-                      depends_on: [blood_pressure]}   # if a corruption removes the BP readings, this follows
+                      depends_on: [blood_pressure]}
 
-# Fixed per stay, known at ICU admission. Categorical ones are encoded model-side.
+# Fixed per stay. Categories are one-hot encoded in the models.
 static_variables: [age, sex_male, admission_type, admission_location, first_careunit, height, admission_weight]
 static_chart_items:            # first charted value in the stay
   height: {itemids: [226730], range: [100, 230]}           # cm
   admission_weight: {itemids: [226512], range: [20, 400]}  # kg
 
-# Variables that are measured / fail together. Used by the corruption functions,
-# e.g. drop_variables(["blood_pressure"]) removes sbp, dbp and map at once.
+# Variables measured together, used by the corruptions.
 variable_groups:
   blood_pressure: [sbp, dbp, map]
-  monitor: [heart_rate, sbp, dbp, map, resp_rate, spo2, cvp]   # bedside monitor
+  monitor: [heart_rate, sbp, dbp, map, resp_rate, spo2, cvp]
   ventilator: [tidal_volume, minute_volume, peak_pressure, plateau_pressure, mean_airway_pressure]
   blood_gas: [lactate, ph, pco2, po2, base_excess, free_calcium, sao2]
   chemistry_panel: [sodium, potassium, chloride, bicarbonate, anion_gap, bun, creatinine, glucose]
@@ -178,27 +140,23 @@ variable_groups:
   cardiac_enzymes: [ldh, ck, ck_mb, troponin_t]
   blood_count: [wbc, hemoglobin, hematocrit, platelets, rdw, mcv, neutrophils, lymphocytes]
   coagulation: [inr, pt, ptt, fibrinogen]
-  manual_entries: [temperature, gcs, gcs_verbal_unscorable, rass, weight, glucose_fingerstick, urine_output]   # typed in by nurses
+  manual_entries: [temperature, gcs, gcs_verbal_unscorable, rass, weight, glucose_fingerstick, urine_output]
 
-# Prediction targets. Label columns are named <outcome>_<horizon>h.
-# `event` picks a function in src/data/events.py that returns the event time per stay;
-# to add an outcome (e.g. cardiac arrest), add an entry here (+ a function if needed).
+# Outcomes. `event` is a function in src/data/events.py. Labels are named <outcome>_<horizon>h.
 outcomes:
   vaso:
-    event: first_input         # first inputevents row with one of these items. TO CONFIRM drug list
+    event: first_input         # TO CONFIRM drug list
     itemids: [221906, 221289, 229617, 221749, 222315, 221662]  # norepi, epi (x2), phenylephrine, vasopressin, dopamine
     horizons: [4, 12]
   mortality:
-    event: death               # in-hospital death (admissions.deathtime)
-    # a death counts only up to this many hours after ICU discharge; later deaths count as
-    # survival (decided 2026-11-25). null = any in-hospital death.
+    event: death
+    # later deaths count as survival (null = any in-hospital death)
     max_hours_after_discharge: 24
     horizons: [24]
 
-# Patient-level split: a patient's stays are all in the same group.
+# Split by patient.
 split:
   fractions: {train: 0.70, val: 0.15, test: 0.15}
   seed: 0
-  # null = random split of patients (current choice). any_event = patients with and without
-  # an outcome event are split separately, so each group gets a similar share of events.
+  # null = random, any_event = stratified on having an event
   stratify: null

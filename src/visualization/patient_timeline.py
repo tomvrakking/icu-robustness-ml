@@ -1,17 +1,9 @@
-"""Timeline of one ICU stay: vitals, labs and treatments on a shared time axis.
+"""Timeline of one ICU stay (vitals, labs, treatments), for data exploration only.
 
-Meant to build intuition (what changes before a vasopressor start or death?).
-It shows the WHOLE stay, including what happens after each prediction time,
-so it is for exploration only, never a model input.
-
-    python -m src.visualization.patient_timeline \
-        --mimic-dir data/raw/mimiciv/3.1 \
+    python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 \
         --data data/processed/full --sample 3 --with-event vaso
 
-    ... --stay-id 30000000 --stay-id 30000001      # specific stays
-
-Figures are written to data/figures/ (git-ignored): they contain patient-level
-data and must not be shared outside the team or pasted into AI tools.
+The figures show patient data: keep them within the team.
 """
 from __future__ import annotations
 
@@ -32,10 +24,9 @@ from matplotlib.patches import Patch  # noqa: E402
 from src.config import DataConfig  # noqa: E402
 from src.data.io import read_filtered  # noqa: E402
 
-# Reference palette (dataviz skill), light mode
 INK, INK2, MUTED = "#0b0b0b", "#52514e", "#8a8984"
 GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
-S1, S2, S3, S7 = "#2a78d6", "#eb6834", "#1baf7a", "#6250d6"  # blue, orange, aqua, violet
+S1, S2, S3, S7 = "#2a78d6", "#eb6834", "#1baf7a", "#6250d6"
 DIVERGING = LinearSegmentedColormap.from_list("bgr", ["#2a78d6", "#f0efec", "#e34948"])
 
 VITAL_PANELS = [  # (title, [(column, label, colour)])
@@ -47,14 +38,12 @@ VITAL_PANELS = [  # (title, [(column, label, colour)])
     ("GCS (3-15)", [("gcs", "GCS", S1)]),
     ("Urine output (mL per hour)", [("urine_output", "urine", S1)]),
 ]
-S4 = "#eda100"  # yellow
+S4 = "#eda100"
 TREATMENT_COLOURS = {"vasopressor": S2, "sedation": S7, "dialysis": S3, "inotropes": S4,
                      "arterial_line": MUTED, "ventilated": S1}
 
 
-# ---------------------------------------------------------------------------
 # Data
-# ---------------------------------------------------------------------------
 def load_processed(data_dir: Path):
     data_dir = Path(data_dir)
     cfg = DataConfig(yaml.safe_load((data_dir / "data_config.yaml").read_text()))
@@ -64,13 +53,13 @@ def load_processed(data_dir: Path):
 
 
 def load_treatment_intervals(mimic_dir: Path, stay_ids, cfg: DataConfig) -> pd.DataFrame:
-    """All vasopressor + treatment records (whether or not used as model inputs)."""
+    """Vasopressor and treatment records."""
     mimic_dir = Path(mimic_dir)
-    groups = {}  # itemid -> group name
+    groups = {}
     for name, o in cfg.outcomes.items():
         for i in o.get("itemids", []):
             groups[i] = "vasopressor" if name == "vaso" else name
-    for g in cfg.optional_groups.values():  # all groups, enabled or not (context only)
+    for g in cfg.optional_groups.values():
         for name, spec in g["variables"].items():
             if spec["source"] in ("input", "procedure") and spec.get("itemids"):
                 for i in spec["itemids"]:
@@ -93,9 +82,7 @@ def load_treatment_intervals(mimic_dir: Path, stay_ids, cfg: DataConfig) -> pd.D
     return tr
 
 
-# ---------------------------------------------------------------------------
 # Plot
-# ---------------------------------------------------------------------------
 def _style(ax, title):
     ax.set_facecolor(SURFACE)
     for s in ["top", "right"]:
@@ -109,7 +96,7 @@ def _style(ax, title):
 
 
 def _events(axes, stay, cfg, x_max) -> list:
-    """Vertical reference lines on every panel; returns legend handles."""
+    """Draws the vertical event lines and returns the legend handles."""
     marks = [(cfg.timing["first_prediction_hour"], MUTED, ":", "predictions start (hour 4)")]
     if "vaso_event_hour" in stay and pd.notna(stay["vaso_event_hour"]):
         marks.append((stay["vaso_event_hour"], INK, "--", "first vasopressor start"))
@@ -129,10 +116,10 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
     tr = treatments[treatments["stay_id"] == stay["stay_id"]].copy()
     x_max = float(stay["los_hours"])
     observed = h.index[h[cfg.measured_variables].notna().any(axis=1)]
-    x_min = min(float(observed.min()) if len(observed) else 0.0, 0.0) - 1  # trim empty pre-ICU hours
+    x_min = min(float(observed.min()) if len(observed) else 0.0, 0.0) - 1
     labs = [v for v in cfg.labs if v in h and h[v].notna().any()]
     flag_labels = {"ventilated": "Ventilated (settings)", "arterial_line": "Arterial line (readings)"}
-    for col, label in flag_labels.items():  # real-time signals computed in the hourly table
+    for col, label in flag_labels.items():
         if col in h and (h[col] == 1).any():
             on = h.index[h[col] == 1]
             runs = np.split(on, np.flatnonzero(np.diff(on) != 1) + 1)
@@ -149,7 +136,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
                              gridspec_kw={"height_ratios": heights, "hspace": 0.55})
     fig.patch.set_facecolor(SURFACE)
 
-    # --- vitals: one scale per panel; line through measured hours + dots -----
+    # vitals
     for ax, (title, series) in zip(axes, VITAL_PANELS):
         _style(ax, title)
         present = [(c, lab, col) for c, lab, col in series if c in h and h[c].notna().any()]
@@ -165,7 +152,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
                     va="center", fontsize=8, color=MUTED)
             ax.set_yticks([])
 
-    # --- labs: dot per result, colour = z-score vs cohort, value written ------
+    # labs, coloured by z-score
     ax = axes[len(VITAL_PANELS)]
     _style(ax, "Lab results (colour: low → high vs. all patients; value shown)")
     ax.grid(False)
@@ -173,7 +160,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
     for i, v in enumerate(labs):
         s = h[v].dropna()
         sd = lab_stats.loc[v, "std"]
-        z = (s - lab_stats.loc[v, "mean"]) / sd if pd.notna(sd) and sd > 0 else s * 0  # neutral
+        z = (s - lab_stats.loc[v, "mean"]) / sd if pd.notna(sd) and sd > 0 else s * 0
         ax.scatter(s.index + 0.5, np.full(len(s), i), c=DIVERGING(norm(z.values)), s=60,
                    edgecolors=SURFACE, linewidths=1.5, zorder=3)
         for x, val in zip(s.index, s.values):
@@ -186,7 +173,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
         ax.text(0.5, 0.5, "no lab results", transform=ax.transAxes, ha="center", fontsize=8,
                 color=MUTED)
 
-    # --- treatments: bar per record (start -> end); fluids labelled in mL ----
+    # treatments
     ax = axes[-1]
     _style(ax, "Treatments & lines (context; model inputs only if their group is enabled)")
     ax.grid(False)
@@ -209,7 +196,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
     handles = _events(axes, stay, cfg, x_max)
     if x_min < -1:
         handles.append(Patch(facecolor=GRID, edgecolor="none", label="before ICU (labs only)"))
-    # small legend box for the reference lines, above the first panel
+    # legend for the event lines
     axes[0].legend(handles=handles, loc="lower left", bbox_to_anchor=(0, 1.22), ncol=len(handles),
                    fontsize=8, frameon=True, framealpha=1, facecolor=SURFACE, edgecolor=AXIS,
                    labelcolor=INK2, handlelength=2.6, borderpad=0.5, columnspacing=1.6)
@@ -232,9 +219,7 @@ def plot_stay(stay: pd.Series, hourly: pd.DataFrame, treatments: pd.DataFrame,
     return path
 
 
-# ---------------------------------------------------------------------------
 # CLI
-# ---------------------------------------------------------------------------
 def pick_stays(stays: pd.DataFrame, stay_ids, sample: int, with_event: str, seed: int):
     if stay_ids:
         return stays[stays["stay_id"].isin(stay_ids)]

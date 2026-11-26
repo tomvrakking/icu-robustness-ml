@@ -1,9 +1,7 @@
-"""Split the big MIMIC event files into one small folder per batch of stays.
+"""Split the big event files into one parquet folder per batch of stays.
 
-Each big .csv.gz is read ONCE, as a stream; only needed items of the kept stays are written,
-as parquet, to <cache>/batch_000/{icu,hosp}/<table>.parquet. The hourly table is then built
-batch by batch, so memory does not grow with the number of patients.
-Patient-level data: the cache must stay in the git-ignored data/ folder.
+Each file is read once and only the needed rows are kept, so the hourly table can be built
+batch by batch without loading everything in memory.
 """
 from __future__ import annotations
 
@@ -26,7 +24,7 @@ from src.config import DataConfig
 _T, _I, _F = pa.string(), pa.int64(), pa.float64()
 _INTERVAL = {"stay_id": _I, "starttime": _T, "endtime": _T, "storetime": _T, "itemid": _I,
              "statusdescription": _T}
-TABLES = {  # table -> columns kept
+TABLES = {  # columns kept per table
     "icu/chartevents": {"stay_id": _I, "charttime": _T, "storetime": _T, "itemid": _I,
                         "value": _T, "valuenum": _F},
     "hosp/labevents": {"subject_id": _I, "itemid": _I, "charttime": _T, "storetime": _T,
@@ -39,8 +37,8 @@ SOURCE_TABLE = {"chart": "icu/chartevents", "lab": "hosp/labevents"}
 
 
 def needed_items(cfg: DataConfig) -> dict:
-    """Item ids needed from chartevents / labevents, over ALL groups (on or off), so that one
-    cache serves every variant. Other tables are small and kept whole."""
+    """Item ids needed from chartevents and labevents, for all groups (on or off) so the
+    cache works for every variant."""
     specs = dict(cfg.measurements)
     for g in cfg.optional_groups.values():
         specs.update(g["variables"])
@@ -65,14 +63,14 @@ def _fingerprint(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig, batch_st
 
 
 def batches_of(stays: pd.DataFrame, batch_stays: int) -> List[pd.DataFrame]:
-    """Consecutive stays in stay_id order, so the final table is sorted by stay_id."""
+    """Batches of stays in stay_id order."""
     s = stays.sort_values("stay_id").reset_index(drop=True)
     return [s.iloc[i:i + batch_stays].reset_index(drop=True) for i in range(0, len(s), batch_stays)]
 
 
 def partition(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig, cache: Path,
               batch_stays: int, log=print) -> List[Path]:
-    """Write the cache (or reuse it if made from the same files, stays and items)."""
+    """Writes the cache, or reuses it if nothing changed."""
     mimic_dir, cache = Path(mimic_dir), Path(cache)
     batches = batches_of(stays, batch_stays)
     dirs = [cache / f"batch_{k:03d}" for k in range(len(batches))]
@@ -92,7 +90,7 @@ def partition(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig, cache: Path
     items = needed_items(cfg)
     for table, cols in TABLES.items():
         key = next(iter(cols))
-        # which batches need which id (a patient's labs may be needed by several batches)
+        # a patient's labs can be needed in several batches
         pairs = pd.DataFrame({"id": np.concatenate([b[key].unique() for b in batches]),
                               "batch": np.repeat(range(len(batches)),
                                                  [b[key].nunique() for b in batches])})

@@ -1,14 +1,6 @@
-"""Build cohort, hourly table, static table, labels and patient split.
+"""Build the cohort, hourly table, labels and split.
 
-    python -m src.data.build_dataset \
-        --mimic-dir data/raw/mimiciv/3.1 \
-        --out data/processed/full [--config configs/data.yaml] [--time-basis happened]
-
-Outputs in --out (git-ignored, never share): stays, hourly, static, labels,
-split (.parquet) + data_config.yaml (exact settings used).
-Optional input groups (defaults in the config: treatments on, outcome_related off):
---disable treatments / --enable outcome_related.
-Prints aggregate statistics only.
+    python -m src.data.build_dataset --mimic-dir data/raw/mimiciv/3.1 --out data/processed/full
 """
 from __future__ import annotations
 
@@ -36,24 +28,23 @@ def main() -> None:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--config", type=Path, default=None)
     p.add_argument("--enable", action="append", default=[], metavar="GROUP",
-                   help="switch on an optional input group (e.g. treatments)")
+                   help="switch on an optional input group")
     p.add_argument("--disable", action="append", default=[], metavar="GROUP",
-                   help="switch off an optional input group (e.g. outcome_related)")
+                   help="switch off an optional input group")
     p.add_argument("--with-treatments", action="store_true", help="same as --enable treatments")
-    p.add_argument("--time-basis", choices=["entered", "happened"], default=None,
-                   help="when records count: entered (typed in, default) or happened")
+    p.add_argument("--time-basis", choices=["entered", "happened"], default=None)
     p.add_argument("--sample-patients", type=int, default=None, metavar="N",
-                   help="trial run on N random patients (seed from the config's split)")
-    p.add_argument("--batch-stays", type=int, default=2000, help="stays processed at a time (memory)")
+                   help="only use N random patients")
+    p.add_argument("--batch-stays", type=int, default=2000, help="stays per batch")
     p.add_argument("--cache", type=Path, default=None,
-                   help="keep the split event files here and reuse them for other variants")
+                   help="folder to keep the split event files for later runs")
     a = p.parse_args()
     enable = a.enable + (["treatments"] if a.with_treatments else [])
     if a.sample_patients is not None and a.sample_patients < 1:
         p.error("--sample-patients must be at least 1")
     cfg = load_data_config(a.config).with_groups(enable=enable, disable=a.disable)
     if a.time_basis:
-        cfg.raw["timing"]["time_basis"] = a.time_basis  # cfg is a private copy here
+        cfg.raw["timing"]["time_basis"] = a.time_basis
     print("time basis:", cfg.timing.get("time_basis", "entered"))
     print("optional input groups:", {g: s.get("enabled", False) for g, s in cfg.optional_groups.items()})
     print(f"inputs: {len(cfg.measured_variables)} measurements + {len(cfg.optional)} optional "
@@ -63,13 +54,11 @@ def main() -> None:
 
 def build(mimic_dir: Path, out: Path, cfg, sample_patients=None, batch_stays: int = 2000,
           cache: Path = None) -> None:
-    """Build all tables batch by batch. Results do not depend on batch_stays.
-
-    Event files are first split per batch into `cache` (reused by later builds; default: a
-    temporary folder in `out`, deleted at the end)."""
+    """Builds all tables batch by batch. Without `cache` the split event files are deleted
+    at the end."""
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    # an interrupted build must not look like a finished one
+    # remove old outputs so a crashed build is not mistaken for a finished one
     for f in ("hourly", "stays", "static", "labels", "split"):
         (out / f"{f}.parquet").unlink(missing_ok=True)
 
@@ -117,9 +106,8 @@ def build(mimic_dir: Path, out: Path, cfg, sample_patients=None, batch_stays: in
     (out / "sample_patients.txt").write_text(f"{sample_patients or 'all'}\n")
     pd.DataFrame(steps, columns=["step", "stays"]).to_csv(out / "cohort_steps.csv", index=False)
     split.to_parquet(out / "split.parquet", index=False)
-    # exact settings used (incl. --with-treatments)
     (out / "data_config.yaml").write_text(yaml.safe_dump(cfg.raw, sort_keys=False))
-    tmp.rename(out / "hourly.parquet")  # last: its presence means the build finished
+    tmp.rename(out / "hourly.parquet")  # written last
     if cache is None:
         shutil.rmtree(event_cache)
 

@@ -1,13 +1,8 @@
-"""Compare two result folders on the same patients (aggregates only).
+"""Paired comparison of two runs on the same prediction rows.
 
     python -m src.evaluation.compare --base data/results/full --other data/results/full_no_outcome
-        [--split val] [--n-bootstrap 500]
 
-For every task x model present in both, the predictions are matched row by row
-(stay_id, pred_hour) and the difference other - base of AUROC, AUPRC and Brier is
-bootstrapped over patients with the SAME resamples for both (paired), which is much tighter
-than comparing two separate confidence intervals. Row weights (w) of the base run are used.
-Writes <other>/compare_vs_<base name>_<split>.csv.
+The difference other - base is bootstrapped over patients with the same samples for both runs.
 """
 from __future__ import annotations
 

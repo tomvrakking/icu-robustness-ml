@@ -37,7 +37,7 @@ def write_fake_mimic(root: Path, extra_chart=(), extra_lab=(), extra_input=(), e
                   }).to_csv(root / "hosp/admissions.csv.gz", index=False)
 
     inputs = [  # (stay, itemid, start, end, store, amount, unit, status)
-        (100, 221906, h(T0, 7.5), h(T0, 9), None, 50.0, "ml", "FinishedRunning"),  # vasopressor (mL!)
+        (100, 221906, h(T0, 7.5), h(T0, 9), None, 50.0, "ml", "FinishedRunning"),  # vasopressor
         (100, 221906, h(T0, 5), h(T0, 6), None, 1.0, "mg", "Rewritten"),          # ignored
         (200, 221749, h(T1, 1), h(T1, 5), None, 1.0, "mg", "FinishedRunning"),
         (100, 225158, h(T0, 3.4), h(T0, 3.9), None, 500.0, "ml", "FinishedRunning"),  # saline bolus

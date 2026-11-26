@@ -1,14 +1,7 @@
-"""Extract the cohort and the hourly table from MIMIC-IV.
+"""Cohort and hourly table from MIMIC-IV.
 
-Conventions (no future data):
-  * ``hour`` = floor((availability_time - intime) / 1h). Bin ``h`` holds what
-    became available in [intime + h, intime + h + 1).
-  * A prediction at hour ``T`` may only use bins ``h < T`` (see labels.py).
-  * timing.time_basis = entered (default): every record counts from when it was typed
-    into the computer (labs: result stored; treatments: max(start, storetime); volumes:
-    when the infusion ended). happened: when it happened (optimistic comparison).
-
-Every input is described in configs/data.yaml by its `source` and `kind`.
+Bin h holds what became available in [intime + h, intime + h + 1). With time_basis
+"entered" a record counts from when it was stored, with "happened" from its charttime.
 """
 from __future__ import annotations
 
@@ -22,18 +15,18 @@ from src.config import DataConfig
 from .events import compute_event_hours
 from .io import read_filtered
 
-# Kinds where "no record" during the ICU stay means 0 (not given / not present).
+# for these kinds, no record in the ICU means 0
 FILL_ZERO_KINDS = {"active", "amount", "balance", "charted_flag"}
 LONG = ["stay_id", "hour", "variable", "valuenum"]
 
 
 def hour_bin(times: pd.Series, intime: pd.Series) -> np.ndarray:
-    """Hour bin of each timestamp relative to ICU admission (floor)."""
+    """Hour bin relative to ICU admission."""
     return np.floor((times - intime) / pd.Timedelta(hours=1)).to_numpy()
 
 
 def history_hours(stays: pd.DataFrame, cfg: DataConfig) -> np.ndarray:
-    """Whole hours of history kept before ICU admission, per stay (>= 0)."""
+    """Hours of history kept before ICU admission."""
     start = cfg.timing["history_start"]
     if start == "hospital_arrival":
         arrival = stays[["admittime", "edregtime"]].min(axis=1)
@@ -44,11 +37,7 @@ def history_hours(stays: pd.DataFrame, cfg: DataConfig) -> np.ndarray:
 
 def available_time(df: pd.DataFrame, cfg: DataConfig, happened: str = "charttime",
                    entered: str = "storetime") -> pd.Series:
-    """When a record counts, following timing.time_basis.
-
-    entered:  when it was typed in = max(happened, storetime) (storetime missing -> happened)
-    happened: when it happened (chart time, sample drawn, infusion start)
-    """
+    """Time from which a record counts (see timing.time_basis)."""
     basis = cfg.timing.get("time_basis", "entered")
     if basis == "happened":
         return df[happened]
@@ -68,13 +57,9 @@ def _in_range(values: pd.Series, spec: dict) -> pd.Series:
     return (values >= lo) & (values <= hi)
 
 
-# ---------------------------------------------------------------------------
-# Cohort / stays
-# ---------------------------------------------------------------------------
 def load_base_stays(mimic_dir: Path, cfg: DataConfig, sample_patients: int = None,
                     seed: int = 0) -> pd.DataFrame:
-    """One row per ICU stay from the three small tables (no event files needed).
-    sample_patients: keep only this many random patients (all their stays), for a trial run."""
+    """One row per ICU stay. sample_patients keeps a random subset of patients."""
     mimic_dir = Path(mimic_dir)
     stays = pd.read_csv(mimic_dir / "icu/icustays.csv.gz", parse_dates=["intime", "outtime"])
     if sample_patients is not None:
@@ -99,7 +84,7 @@ def load_base_stays(mimic_dir: Path, cfg: DataConfig, sample_patients: int = Non
 
 
 def add_events(event_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
-    """Add static charted inputs and the event hour of each outcome."""
+    """Adds static chart inputs and outcome event hours."""
     stays = stays.reset_index(drop=True)
     stays = stays.merge(load_static_chart(event_dir, stays, cfg), on="stay_id", how="left")
     stays = pd.concat([stays, compute_event_hours(event_dir, stays, cfg.outcomes)], axis=1)
@@ -112,12 +97,12 @@ def add_events(event_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.Data
 
 def load_stays(mimic_dir: Path, cfg: DataConfig, sample_patients: int = None,
                seed: int = 0) -> pd.DataFrame:
-    """One row per ICU stay: times, static inputs and event hour of each outcome."""
+    """Stays with static inputs and event hours."""
     return add_events(mimic_dir, load_base_stays(mimic_dir, cfg, sample_patients, seed), cfg)
 
 
 def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
-    """First plausible charted value per stay for items like height / admission weight."""
+    """First valid value per stay (height, admission weight)."""
     specs = cfg.raw.get("static_chart_items") or {}
     out = pd.DataFrame({"stay_id": stays["stay_id"]})
     if not specs:
@@ -129,7 +114,7 @@ def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> 
     ce["variable"] = ce["itemid"].map(item2var)
     ce["avail"] = available_time(ce, cfg)
     if cfg.timing.get("time_basis", "entered") == "entered":
-        # a static input must be known at the first prediction, else it is unknown
+        # must be known at the first prediction
         first = stays.set_index("stay_id")["intime"] + pd.Timedelta(
             hours=cfg.timing["first_prediction_hour"])
         ce = ce[ce["avail"] < ce["stay_id"].map(first)]
@@ -142,7 +127,7 @@ def load_static_chart(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> 
 
 
 def apply_cohort(stays: pd.DataFrame, cfg: DataConfig) -> tuple:
-    """Apply cohort rules from the config. Returns (kept stays, counts per step)."""
+    """Returns the kept stays and the number left after each rule."""
     c, first_T = cfg.cohort, cfg.timing["first_prediction_hour"]
     steps = [
         ("age", stays["age"] >= c["min_age"]),
@@ -163,10 +148,7 @@ def apply_cohort(stays: pd.DataFrame, cfg: DataConfig) -> tuple:
     return stays[keep].reset_index(drop=True), counts
 
 
-# ---------------------------------------------------------------------------
-# Source loaders: each returns long rows (stay_id, hour, variable, valuenum),
-# already ONE value per (stay, hour, variable).
-# ---------------------------------------------------------------------------
+# Loaders below return long rows (stay_id, hour, variable, valuenum), one per hour.
 def _icu_window(df: pd.DataFrame, tcol: str, stays: pd.DataFrame) -> pd.DataFrame:
     df = df.merge(stays[["stay_id", "intime", "outtime"]], on="stay_id", how="inner")
     df = df[(df[tcol] >= df["intime"]) & (df[tcol] < df["outtime"])].copy()
@@ -175,7 +157,7 @@ def _icu_window(df: pd.DataFrame, tcol: str, stays: pd.DataFrame) -> pd.DataFram
 
 
 def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig) -> pd.DataFrame:
-    """source: chart. Kinds: mean, components, text_map, charted_flag."""
+    """Chart inputs (mean, components, text_map, charted_flag)."""
     if not specs:
         return _empty()
     tcol = "avail"
@@ -191,7 +173,7 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
     ce = read_filtered(Path(mimic_dir) / "icu/chartevents.csv.gz",
                        ["stay_id", "charttime", "storetime", "itemid", "value", "valuenum"], items,
                        ["charttime", "storetime"], ids=("stay_id", stays["stay_id"]),
-                       # keep the text column only where it is needed (memory on full MIMIC)
+                       # drop text we don't need to save memory
                        transform=lambda c: c.assign(value=c["value"].where(c["itemid"].isin(text_items))))
     ce["avail"] = available_time(ce, cfg)
     ce = _icu_window(ce, tcol, stays)
@@ -201,9 +183,8 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
     for name, spec in specs.items():
         kind = spec.get("kind", "mean")
         if kind == "components":
-            # GCS: sum of components, only when all are present. If the verbal score cannot be
-            # assessed (e.g. "No Response-ETT": breathing tube), it is left out of the total
-            # (eye + motor only) and the hour is flagged in `flag_variable`.
+            # GCS = sum of components. If intubated, verbal can't be scored:
+            # use eye + motor and set the flag.
             unscorable = set(spec.get("unscorable_verbal", []))
             per, flag = [], None
             for comp, ids in spec["components"].items():
@@ -225,22 +206,22 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
             v = v[_in_range(v, spec)]
             parts.append(v.rename("valuenum").reset_index().assign(variable=name))
         elif kind == "derived_flag":
-            continue  # produced by its parent variable (e.g. gcs -> gcs_verbal_unscorable)
+            continue  # made by its parent (gcs)
         elif kind == "text_map":
             x = ce[ce["itemid"].isin(spec["itemids"])].copy()
             x["valuenum"] = x["value"].map(spec["mapping"])
             x = x.dropna(subset=["valuenum"]).sort_values(tcol, kind="stable")
-            v = x.groupby(["stay_id", "hour"])["valuenum"].last()  # last status in the hour
+            v = x.groupby(["stay_id", "hour"])["valuenum"].last()
             parts.append(v.reset_index().assign(variable=name))
         elif kind == "charted_flag":
-            has_entry = ce["value"].notna() | ce["valuenum"].notna()  # text or numeric reading
+            has_entry = ce["value"].notna() | ce["valuenum"].notna()
             x = ce[ce["itemid"].isin(spec["itemids"]) & has_entry
                    & ~ce["value"].isin(spec.get("exclude_values", []))]
             hold = int(spec.get("hold_hours", 1))
             rows = set()
             for sid, hrs in x.groupby("stay_id")["hour"]:
                 last = los_last.get(sid, -1)
-                for k in hrs.unique():  # 1 from the entry hour for `hold` hours (forward only)
+                for k in hrs.unique():  # 1 for `hold` hours after each entry
                     rows.update((sid, hr) for hr in range(int(k), min(int(k) + hold, last + 1)))
             df = pd.DataFrame(sorted(rows), columns=["stay_id", "hour"])
             parts.append(df.assign(valuenum=1.0, variable=name))
@@ -259,7 +240,7 @@ def load_chart(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfi
 
 
 def load_labs(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig) -> pd.DataFrame:
-    """source: lab. Placed at result time; kept from the stay's history start."""
+    """Lab inputs, also before ICU admission."""
     if not specs:
         return _empty()
     item2var = {i: n for n, s in specs.items() for i in s["itemids"]}
@@ -267,13 +248,12 @@ def load_labs(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig
                        ["subject_id", "itemid", "charttime", "storetime", "valuenum"],
                        set(item2var), ["charttime", "storetime"], ids=("subject_id", stays["subject_id"]))
     le = le.dropna(subset=["valuenum"])
-    le["avail"] = available_time(le, cfg)  # entered = result stored; happened = sample drawn
+    le["avail"] = available_time(le, cfg)
     le["variable"] = le["itemid"].map(item2var)
     lo = le["variable"].map({n: s["range"][0] for n, s in specs.items()})
     hi = le["variable"].map({n: s["range"][1] for n, s in specs.items()})
     le = le[(le["valuenum"] >= lo) & (le["valuenum"] <= hi)]
-    # Labs belong to the patient: attach to the stay whose window
-    # [intime - pre_icu_hours, outtime) contains the availability time.
+    # labs are per patient: assign them to the stay they fall in
     le = le.merge(stays[["subject_id", "stay_id", "intime", "outtime", "pre_icu_hours"]],
                   on="subject_id")
     start = le["intime"] - pd.to_timedelta(le["pre_icu_hours"], unit="h")
@@ -291,7 +271,7 @@ def _read_outputs(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig, itemids
 
 
 def load_outputs(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig) -> pd.DataFrame:
-    """source: output, kind sum (e.g. urine mL per hour; `subtract` items count negative)."""
+    """Output inputs, summed per hour (`subtract` items count negative)."""
     if not specs:
         return _empty()
     items = {i for s in specs.values() for i in s["itemids"] + s.get("subtract", [])}
@@ -321,7 +301,7 @@ def _read_intervals(mimic_dir: Path, table: str, stays: pd.DataFrame, cols: list
 
 
 def _known_time(tr: pd.DataFrame, spec: dict, cfg: DataConfig) -> pd.Series:
-    """When a treatment counts: per-variable known_from, else timing.time_basis."""
+    """Time from which a treatment counts (known_from overrides time_basis)."""
     basis = {"start": "happened", "charted": "entered"}.get(spec.get("known_from"),
                                                           cfg.timing.get("time_basis", "entered"))
     if basis == "happened":
@@ -330,7 +310,7 @@ def _known_time(tr: pd.DataFrame, spec: dict, cfg: DataConfig) -> pd.Series:
 
 
 def _amount_rows(tr: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
-    """Volume counted when the infusion ended (entered: or when charted, if later)."""
+    """Volume counted in the hour the infusion ended."""
     end = tr["endtime"].fillna(tr["starttime"])
     if cfg.timing.get("time_basis", "entered") == "entered":
         end = np.maximum(end, tr["storetime"].fillna(end))
@@ -340,11 +320,11 @@ def _amount_rows(tr: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
 
 
 def load_intervals(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataConfig) -> pd.DataFrame:
-    """source: input / procedure. Kinds: active, amount, balance."""
+    """Input and procedure inputs (active, amount, balance)."""
     if not specs:
         return _empty()
     cfg.check()
-    banned = _outcome_items(cfg)  # never let vasopressor infusions in, even as volume
+    banned = _outcome_items(cfg)  # no vasopressors, even as volume
     table = {"input": "inputevents", "procedure": "procedureevents"}
     los_last = stays.set_index("stay_id")["los_hours"].pipe(np.ceil).astype(int) - 1
     all_ml = None
@@ -369,7 +349,7 @@ def load_intervals(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataC
         elif kind == "active":
             known = _known_time(tr, spec, cfg)
             start = hour_bin(known, tr["intime"])
-            endtime = tr["endtime"].fillna(known + pd.Timedelta(hours=1))  # missing end -> 1 h
+            endtime = tr["endtime"].fillna(known + pd.Timedelta(hours=1))  # no end: 1 h
             end = np.ceil((endtime - tr["intime"]) / pd.Timedelta(hours=1)).to_numpy()
             last = tr["stay_id"].map(los_last).to_numpy()
             rows = {(sid, hr) for sid, s, e, l in zip(tr["stay_id"], start, end, last)
@@ -381,16 +361,9 @@ def load_intervals(mimic_dir: Path, stays: pd.DataFrame, specs: dict, cfg: DataC
     return pd.concat([p for p in parts if len(p)] or [_empty()], ignore_index=True)
 
 
-# ---------------------------------------------------------------------------
-# Hourly table
-# ---------------------------------------------------------------------------
 def build_hourly(mimic_dir: Path, stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
-    """Dense grid (stay_id, hour) x inputs; NaN = not measured / unknown.
-
-    Hours run from -pre_icu_hours (hospital arrival; only labs there) to the last ICU hour.
-    No gap filling here (model-side, after corruption), except treatment-like kinds where
-    no record during the ICU stay means 0.
-    """
+    """One row per (stay_id, hour) from -pre_icu_hours to the end of the stay; NaN = not measured.
+    No gap filling, except 0 for the FILL_ZERO_KINDS."""
     specs = cfg.all_variable_specs
     by_source = {}
     for name, spec in specs.items():

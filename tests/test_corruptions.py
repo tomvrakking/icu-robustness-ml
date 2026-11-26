@@ -41,7 +41,7 @@ def sorted_(df):
     return df.sort_values(["stay_id", "hour"]).reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- missing data
+# missing data
 def test_random_missing_is_fraction_of_observed(hourly):
     res = C.random_missing(hourly, frac=0.3, seed=1)
     for v in ["heart_rate", "lactate"]:
@@ -106,7 +106,7 @@ def test_block_missing_turns_arterial_line_off_after_hold(hourly):
             break
 
 
-# ---------------------------------------------------------------- sensor artefacts
+# sensor artefacts
 def test_value_corruptions_need_train_scales(hourly, scales):
     with pytest.raises(ValueError):
         C.gaussian_noise(hourly, sigma=0.5)
@@ -133,7 +133,7 @@ def test_sensor_detach(hourly, mode):
         assert (changed == CFG.spec("spo2")["range"][0]).all()
 
 
-# ---------------------------------------------------------------- entry errors
+# entry errors
 def test_entry_error_decimal(hourly):
     res = C.entry_error(hourly, frac=0.2, kind="decimal", variables=["temperature"], seed=0)
     ratio = (res.data.temperature / sorted_(hourly).temperature)[res.mask.temperature]
@@ -146,7 +146,7 @@ def test_digit_swap():
     assert C._swap_digits(5.0, rng) in {5.0, 0.5}
 
 
-# ---------------------------------------------------------------- compose / save
+# compose / save
 def test_compose_and_save(hourly, scales, tmp_path):
     res = C.compose(hourly, [("random_missing", {"frac": 0.3}),
                              ("gaussian_noise", {"sigma": 0.2, "scales": scales})], seed=0)

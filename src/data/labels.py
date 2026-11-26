@@ -1,17 +1,8 @@
 """Hourly prediction times and labels.
 
-A prediction is made at every integer hour T with
-    first_prediction_hour <= T < los_hours   (and T <= max_prediction_hour if set).
-Inputs are the hourly bins h < T. For each outcome and horizon H:
-
-    <outcome>_<H>h = 1    if the event happens in (T, T+H]
-                     0    if not
-                     NaN  if the event already happened at or before T
-                          (no longer at risk -> left out for that task)
-
-If the stay ends before T+H without the event, the label is 0. In-hospital death after
-ICU discharge counts for mortality only within `max_hours_after_discharge` of discharge
-(configs/data.yaml); later deaths count as survival.
+Predictions at every hour T from first_prediction_hour until the end of the stay,
+using bins h < T. Label <outcome>_<H>h is 1 if the event happens in (T, T+H], 0 if not,
+NaN if it already happened (not at risk anymore).
 """
 from __future__ import annotations
 
@@ -28,7 +19,7 @@ def event_label(event_hour: np.ndarray, t: np.ndarray, horizon: float) -> np.nda
 
 
 def build_labels(stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
-    """One row per (stay_id, pred_hour), one column per outcome x horizon."""
+    """One row per (stay_id, pred_hour), one column per outcome and horizon."""
     first_T = cfg.timing["first_prediction_hour"]
     max_T = cfg.timing.get("max_prediction_hour")
     last_T = np.ceil(stays["los_hours"].to_numpy(dtype=float)).astype(np.int64) - 1
@@ -42,7 +33,7 @@ def build_labels(stays: pd.DataFrame, cfg: DataConfig) -> pd.DataFrame:
 
     out = pd.DataFrame({"stay_id": rep["stay_id"].to_numpy(), "pred_hour": t.astype(np.int32)})
     for name, spec in cfg.outcomes.items():
-        ev = rep[f"{name}_event_hour"].to_numpy(dtype=float)  # NaN = never -> comparisons False
+        ev = rep[f"{name}_event_hour"].to_numpy(dtype=float)  # NaN = no event
         for h in spec["horizons"]:
             out[f"{name}_{h}h"] = event_label(ev, t, h)
     assert (t < rep["los_hours"].to_numpy()).all(), "prediction time outside the ICU stay"
