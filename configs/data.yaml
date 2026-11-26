@@ -1,0 +1,162 @@
+# Dataset settings (MIMIC-IV item ids). A copy is saved with each built dataset.
+# TO CONFIRM = still to discuss with the supervisors.
+
+timing:
+  # hospital_arrival = first of ED registration and admission (only labs exist before the ICU),
+  # or a number of hours before ICU admission
+  history_start: hospital_arrival
+  # entered: a record counts from its storetime (no look-ahead)
+  # happened: from its charttime / starttime (optimistic)
+  time_basis: entered
+  first_prediction_hour: 4     # first prediction at hour 4
+  max_prediction_hour: null    # null = until discharge. TO CONFIRM
+
+cohort:
+  min_age: 18
+  first_stay_only: false            # TO CONFIRM
+  exclude_first_careunits: []       # TO CONFIRM
+  # drop stays already on vasopressors before this hour (null = keep them)
+  exclude_vaso_before_hour: 4
+
+# Inputs. source = table (chart, lab, output, input, procedure),
+# kind = how values are turned into one value per hour:
+#   mean (default), sum, components (GCS), text_map, charted_flag (1 while charted),
+#   active (1 while a treatment runs), amount (volume when the infusion ends), balance (in - out)
+# Values outside `range` are dropped as recording errors.
+# Not used: diagnosis codes (only known at discharge), race, insurance, language, marital status.
+measurements:
+  # vitals
+  heart_rate:   {source: chart, itemids: [220045], range: [0, 300]}
+  sbp:          {source: chart, itemids: [220179, 220050], range: [0, 300]}   # non-invasive + arterial
+  dbp:          {source: chart, itemids: [220180, 220051], range: [0, 200]}
+  map:          {source: chart, itemids: [220181, 220052], range: [0, 250]}
+  resp_rate:    {source: chart, itemids: [220210, 224690], range: [0, 80]}
+  spo2:         {source: chart, itemids: [220277], range: [1, 100]}
+  temperature:  {source: chart, itemids: [223762, 223761], range: [25, 45], fahrenheit_itemids: [223761]}
+  # intubated patients can't get a verbal score: GCS = eye + motor and the flag is 1
+  gcs:          {source: chart, kind: components, components: {eye: [220739], verbal: [223900], motor: [223901]},
+                 range: [2, 15], unscorable_verbal: ["No Response-ETT"], flag_variable: gcs_verbal_unscorable}
+  gcs_verbal_unscorable: {source: chart, kind: derived_flag, depends_on: [gcs]}
+  cvp:          {source: chart, itemids: [220074], range: [-10, 50]}          # central venous pressure
+  glucose_fingerstick: {source: chart, itemids: [225664], range: [10, 1500]}
+  rass:         {source: chart, itemids: [228096], range: [-5, 4]}            # agitation / sedation score
+  weight:       {source: chart, itemids: [224639], range: [20, 400]}          # daily weight, kg
+  # ventilator measurements
+  tidal_volume: {source: chart, itemids: [224685], range: [0, 2000]}          # mL
+  minute_volume: {source: chart, itemids: [224687], range: [0, 50]}           # L/min
+  peak_pressure: {source: chart, itemids: [224695], range: [0, 100]}          # cmH2O
+  plateau_pressure: {source: chart, itemids: [224696], range: [0, 100]}
+  mean_airway_pressure: {source: chart, itemids: [224697], range: [0, 60]}
+  # urine output, mL per hour
+  urine_output: {source: output, kind: sum, range: [0, 5000],
+                 itemids: [226559, 226560, 226561, 226584, 226563, 226564, 226565, 226567, 226557, 226558, 227489, 226627],
+                 subtract: [227488]}    # irrigant
+  # labs
+  lactate:      {source: lab, itemids: [50813, 52442, 53154], range: [0, 30]}
+  ph:           {source: lab, itemids: [50820], range: [6.5, 8.0]}
+  pco2:         {source: lab, itemids: [50818], range: [5, 200]}
+  po2:          {source: lab, itemids: [50821], range: [10, 800]}
+  base_excess:  {source: lab, itemids: [50802], range: [-40, 40]}
+  free_calcium: {source: lab, itemids: [50808], range: [0.2, 3]}
+  sao2:         {source: lab, itemids: [50817], range: [10, 100]}
+  sodium:       {source: lab, itemids: [50983, 50824], range: [90, 200]}
+  potassium:    {source: lab, itemids: [50971, 50822], range: [1, 12]}
+  chloride:     {source: lab, itemids: [50902, 50806], range: [50, 160]}
+  bicarbonate:  {source: lab, itemids: [50882], range: [0, 60]}
+  anion_gap:    {source: lab, itemids: [50868], range: [0, 60]}
+  bun:          {source: lab, itemids: [51006], range: [0, 300]}
+  creatinine:   {source: lab, itemids: [50912], range: [0, 25]}
+  glucose:      {source: lab, itemids: [50931, 50809], range: [1, 2000]}
+  magnesium:    {source: lab, itemids: [50960], range: [0.1, 10]}
+  calcium:      {source: lab, itemids: [50893], range: [2, 20]}
+  phosphate:    {source: lab, itemids: [50970], range: [0.1, 20]}
+  bilirubin:    {source: lab, itemids: [50885], range: [0, 80]}
+  ast:          {source: lab, itemids: [50878], range: [1, 20000]}
+  alt:          {source: lab, itemids: [50861], range: [1, 20000]}
+  alk_phos:     {source: lab, itemids: [50863], range: [1, 5000]}
+  albumin:      {source: lab, itemids: [50862], range: [0.5, 7]}
+  ldh:          {source: lab, itemids: [50954], range: [10, 50000]}
+  ck:           {source: lab, itemids: [50910], range: [1, 100000]}
+  ck_mb:        {source: lab, itemids: [50911], range: [0, 1000]}
+  troponin_t:   {source: lab, itemids: [51003], range: [0, 50]}
+  wbc:          {source: lab, itemids: [51301], range: [0, 500]}
+  hemoglobin:   {source: lab, itemids: [51222, 50811], range: [1, 25]}
+  hematocrit:   {source: lab, itemids: [51221, 50810], range: [5, 75]}
+  platelets:    {source: lab, itemids: [51265], range: [1, 2000]}
+  rdw:          {source: lab, itemids: [51277], range: [5, 40]}
+  mcv:          {source: lab, itemids: [51250], range: [40, 150]}
+  neutrophils:  {source: lab, itemids: [51256], range: [0, 100]}              # %
+  lymphocytes:  {source: lab, itemids: [51244], range: [0, 100]}              # %
+  inr:          {source: lab, itemids: [51237], range: [0.5, 20]}
+  pt:           {source: lab, itemids: [51274], range: [5, 200]}
+  ptt:          {source: lab, itemids: [51275], range: [10, 200]}
+  fibrinogen:   {source: lab, itemids: [51214], range: [20, 2000]}
+
+# Groups that can be switched on/off (--enable / --disable). They can't use outcome item ids.
+# They are not corrupted directly; inputs with `depends_on` follow the corrupted readings.
+optional_groups:
+  treatments:
+    enabled: true
+    why: "Clinicians' decisions; can act as shortcuts (e.g. fluid bolus right before vasopressors)."
+    variables:
+      # ventilator settings
+      ventilated:   {source: chart, kind: charted_flag, itemids: [223849], exclude_values: [Standby], hold_hours: 6}
+      fio2:         {source: chart, itemids: [223835], range: [21, 100], fraction_to_percent: true}
+      peep:         {source: chart, itemids: [220339], range: [0, 40]}
+      o2_flow:      {source: chart, itemids: [223834], range: [0, 70]}
+      sedation:     {source: input, kind: active, itemids: [222168, 221668, 225150]}   # propofol, midazolam, dexmedetomidine
+      dialysis:     {source: procedure, kind: active, itemids: [225802, 225803, 225441, 225805]}
+      fluids_in:    {source: input, kind: amount, all_ml_items: true}  # all infusions in mL except vasopressors
+      fluid_balance: {source: input, kind: balance}
+  outcome_related:
+    # off: removing it cost <= 0.002 AUROC in the first full run
+    enabled: false
+    why: "Close to the outcomes: inotropes are often started with vasopressors; code status
+      'comfort measures only' nearly announces death; arterial lines are often placed before vasopressors."
+    variables:
+      inotropes:     {source: input, kind: active, itemids: [221653, 221986]}   # dobutamine, milrinone
+      code_status:   {source: chart, kind: text_map, itemids: [223758],
+                      mapping: {"Full code": 0, "DNI (do not intubate)": 1, "DNR (do not resuscitate)": 1,
+                                "DNR / DNI": 1, "Comfort measures only": 2}}
+      # arterial line = arterial BP still being charted (the procedure record is entered too late)
+      arterial_line: {source: chart, kind: charted_flag, itemids: [220050, 220051, 220052], hold_hours: 4,
+                      depends_on: [blood_pressure]}
+
+# Fixed per stay. Categories are one-hot encoded in the models.
+static_variables: [age, sex_male, admission_type, admission_location, first_careunit, height, admission_weight]
+static_chart_items:            # first charted value in the stay
+  height: {itemids: [226730], range: [100, 230]}           # cm
+  admission_weight: {itemids: [226512], range: [20, 400]}  # kg
+
+# Variables measured together, used by the corruptions.
+variable_groups:
+  blood_pressure: [sbp, dbp, map]
+  monitor: [heart_rate, sbp, dbp, map, resp_rate, spo2, cvp]
+  ventilator: [tidal_volume, minute_volume, peak_pressure, plateau_pressure, mean_airway_pressure]
+  blood_gas: [lactate, ph, pco2, po2, base_excess, free_calcium, sao2]
+  chemistry_panel: [sodium, potassium, chloride, bicarbonate, anion_gap, bun, creatinine, glucose]
+  minerals: [magnesium, calcium, phosphate]
+  liver_panel: [bilirubin, ast, alt, alk_phos, albumin]
+  cardiac_enzymes: [ldh, ck, ck_mb, troponin_t]
+  blood_count: [wbc, hemoglobin, hematocrit, platelets, rdw, mcv, neutrophils, lymphocytes]
+  coagulation: [inr, pt, ptt, fibrinogen]
+  manual_entries: [temperature, gcs, gcs_verbal_unscorable, rass, weight, glucose_fingerstick, urine_output]
+
+# Outcomes. `event` is a function in src/data/events.py. Labels are named <outcome>_<horizon>h.
+outcomes:
+  vaso:
+    event: first_input         # TO CONFIRM drug list
+    itemids: [221906, 221289, 229617, 221749, 222315, 221662]  # norepi, epi (x2), phenylephrine, vasopressin, dopamine
+    horizons: [4, 12]
+  mortality:
+    event: death
+    # later deaths count as survival (null = any in-hospital death)
+    max_hours_after_discharge: 24
+    horizons: [24]
+
+# Split by patient.
+split:
+  fractions: {train: 0.70, val: 0.15, test: 0.15}
+  seed: 0
+  # null = random, any_event = stratified on having an event
+  stratify: null
