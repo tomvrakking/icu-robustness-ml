@@ -1,0 +1,100 @@
+"""Robustness evaluation on saved models, imputation variants. Invented data only."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.evaluation import robustness
+from src.models.imputation import fill_values
+from src.models.summary_models import make_model
+from src.models.train import Dataset, Featurizer, run
+
+from .test_models import MCFG, small, write_dataset
+
+
+@pytest.fixture(scope="module")
+def trained(tmp_path_factory):
+    root = tmp_path_factory.mktemp("rob")
+    data = write_dataset(root / "data")
+    ds = Dataset(data)
+    m = small()
+    run(ds, m, root / "res", ["lr", "lightgbm", "ebm"], ["vaso_4h", "mortality_24h"], False)
+    run(ds, m, root / "imp", ["lr_median", "lr_normal", "lightgbm_median"], ["vaso_4h"], False)
+    return root, data
+
+
+def test_runs_on_saved_models_and_passes_its_sanity_checks(trained, capsys):
+    root, data = trained
+    robustness.main(["--data", str(data), "--results", str(root / "res"), str(root / "imp"),
+                     "--bootstrap", "10", "--seeds", "2", "--spike-fracs", "0.05", "0.2",
+                     "--hist-variable", "map", "--out", str(root / "out")])
+    printed = capsys.readouterr().out
+    assert "PROBLEM" not in printed and "CHECK" not in printed
+    assert printed.count("-> OK") == 3  # level 0, share hit, clean scores = metrics.csv
+    res = pd.read_csv(root / "out" / "robustness_val.csv")
+    assert set(res.experiment) == {"random_missing", "monitor_gap", "spike_size", "spike_frac"}
+    assert set(res.model) == {"lr", "lightgbm", "ebm", "lr_median", "lr_normal", "lightgbm_median"}
+    zero = res[(res.level == 0) & (res.rows == "all")]
+    assert np.allclose(zero[["auroc_delta", "auprc_delta"]], 0, atol=1e-12)
+    assert set(res.loc[res.level > 0, "n_draws"]) == {2}
+    chk = pd.read_csv(root / "out" / "checks_val.csv")
+    fr = chk[chk.requested_share.notna() & (chk.level != 0)]
+    assert (fr.share_hit - fr.requested_share).abs().max() < 0.05  # ~600 values here
+    for f in ["robustness_auroc_val.png", "robustness_auprc_val.png",
+              "spikes_histogram_val.png", "clean_val.csv"]:
+        assert (root / "out" / f).exists()
+    # heavy spikes on the only informative variable must hurt
+    sp = res[(res.experiment == "spike_frac") & (res.level == 0.2) & (res.rows == "all")]
+    assert (sp["auroc_delta"] < 0).any()
+
+
+def test_max_patients_and_test_split(trained):
+    root, data = trained
+    robustness.main(["--data", str(data), "--results", str(root / "res"), "--models", "lr",
+                     "--experiments", "random_missing", "--max-patients", "5", "--bootstrap", "5",
+                     "--out", str(root / "small"), "--tag", "trial"])
+    res = pd.read_csv(root / "small" / "robustness_val_trial.csv")
+    assert set(res.model) == {"lr"}
+    clean = pd.read_csv(root / "small" / "clean_val_trial.csv")
+    assert (clean["rows"] < len(Dataset(data).rows("vaso_4h", "val"))).all()
+
+
+def test_affected_rows_full_history_and_window():
+    class R:
+        data = pd.DataFrame({"stay_id": 0, "hour": range(8)})
+        mask = pd.DataFrame({"x": [False, False, True] + [False] * 5})
+    keys = pd.DataFrame({"stay_id": 0, "pred_hour": range(1, 9)})
+    # the hit at hour 2 is seen by every prediction from T = 3 on (full history) ...
+    assert robustness.affected_rows(R, keys).tolist() == [False, False, True, True, True, True,
+                                                          True, True]
+    # ... or only by T = 3, 4 with a 2-hour window
+    assert robustness.affected_rows(R, keys, window=2).tolist() == [False, False, True, True,
+                                                                    False, False, False, False]
+
+
+def test_flags_are_not_corrupted():
+    from src.config import load_data_config
+    cfg = load_data_config()
+    v = robustness.value_variables(cfg, cfg.dynamic_variables)
+    assert "gcs_verbal_unscorable" not in v and "heart_rate" in v
+    assert not set(v) & set(cfg.optional)
+
+
+def test_imputation_variants(trained):
+    root, data = trained
+    ds = Dataset(data)
+    feat = Featurizer(ds, MCFG["features"], 50)
+    tr = ds.rows("vaso_4h", "train")
+    X, y = feat(ds.hourly, ds.static, tr), tr["y"].to_numpy()
+    fit = {imp: make_model("lr", {"C": [0.01], "imputation": imp}).fit(
+        X, y, X[:50], y[:50], None, feat.names) for imp in ("median_flags", "median", "normal")}
+    assert len(fit["median"].flag_cols) == 0 < len(fit["median_flags"].flag_cols)
+    i = feat.names.index("heart_rate__last")  # never measured in the invented data
+    assert fit["normal"].median[i] == 80 and fit["median_flags"].median[i] == 0
+    names = ["map__last", "map__wdelta", "map__since", "map__wcount", "age", "weight__last"]
+    f = fill_values(names, "normal")
+    assert f[0] == 85 and f[1] == 0 and np.isnan(f[2:]).all()
+    lgb = make_model("lightgbm", {**MCFG["models"]["lightgbm"], "n_estimators": 20,
+                                  "imputation": "median"}).fit(X, y, X[:200], y[:200], None, feat.names)
+    assert np.isfinite(lgb.predict(X)).all() and not np.isnan(lgb.fill).any()
+    with pytest.raises(ValueError):
+        make_model("lr", {"imputation": "mean"})

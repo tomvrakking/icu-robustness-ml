@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import resource
 import sys
 import time
 import traceback
@@ -26,6 +25,10 @@ def safe_error(e: BaseException) -> str:
 
 
 def peak_gb() -> float:
+    try:
+        import resource  # not available on Windows
+    except ImportError:
+        return float("nan")
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return r / (1e9 if sys.platform == "darwin" else 1e6)
 

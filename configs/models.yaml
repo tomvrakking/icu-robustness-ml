@@ -20,11 +20,11 @@ training:
 
 # Lists are tuned on validation log loss. No class weights (calibration).
 models:
-  lr:
+  lr: &lr
     C: [0.00001, 0.0001, 0.001, 0.01, 0.1]
     clip_sd: 10             # clip at +-10 std
     max_iter: 500
-  lightgbm:
+  lightgbm: &lightgbm
     learning_rate: 0.05
     n_estimators: 2000
     early_stopping_rounds: 50
@@ -34,6 +34,12 @@ models:
     subsample_freq: 1
     colsample_bytree: 0.5
     reg_lambda: 1.0
+  # imputation variants, for the robustness comparison only (not trained by default):
+  #   python -m src.models.train --data ... --out data/results/<name>_imputation \
+  #       --models lr_median lr_normal lightgbm_median
+  lr_median: {<<: *lr, imputation: median}    # median, no missing flags
+  lr_normal: {<<: *lr, imputation: normal}    # normal values + missing flags
+  lightgbm_median: {<<: *lightgbm, imputation: median}
   ebm:
     max_train_rows: 300000  # EBM is slow. TO REVISIT
     interactions: 0

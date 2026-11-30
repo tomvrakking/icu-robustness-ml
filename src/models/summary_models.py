@@ -7,13 +7,25 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
 
+from src.models.imputation import fill_values
+
 
 class LogisticModel:
-    """Median imputation, missing flags, standardisation, then L2 logistic regression."""
+    """Imputation, missing flags, standardisation, then L2 logistic regression.
 
-    def __init__(self, C=(0.01,), clip_sd=10, max_iter=500, seed=0):
+    imputation: median_flags (default) = training median + a 0/1 "missing" column per
+    variable; median = training median only; normal = typical normal value (median for
+    variables without one) + the missing columns. See src.models.imputation.
+    """
+
+    IMPUTATIONS = ("median_flags", "median", "normal")
+
+    def __init__(self, C=(0.01,), clip_sd=10, max_iter=500, seed=0, imputation="median_flags"):
+        if imputation not in self.IMPUTATIONS:
+            raise ValueError(f"imputation must be one of {self.IMPUTATIONS}")
         self.C = [C] if np.isscalar(C) else list(C)
         self.clip_sd, self.max_iter, self.seed = clip_sd, max_iter, seed
+        self.imputation = imputation
 
     def _prepare(self, X):
         n = X.shape[1]
@@ -33,6 +45,8 @@ class LogisticModel:
         self.flag_cols = np.array([i for i, n in enumerate(names)
                                    if n.endswith("__last") or np.isnan(X[:, i]).any()
                                    and "__" not in n], dtype=int)
+        if self.imputation == "median":
+            self.flag_cols = np.array([], dtype=int)
         n = X.shape[1]
         k = n + len(self.flag_cols)
         self.median = np.zeros(n, np.float32)
@@ -42,6 +56,10 @@ class LogisticModel:
             ok = ~np.isnan(col)
             if ok.any():
                 self.median[i] = np.median(col[ok])
+            if self.imputation == "normal":
+                normal = fill_values(names[i:i + 1], "normal")[0]
+                if not np.isnan(normal):
+                    self.median[i] = normal  # the fill value (named median for history)
             col[~ok] = self.median[i]
             self._scale(i, col)
         for j, i in enumerate(self.flag_cols):
@@ -68,13 +86,28 @@ class LogisticModel:
 
 
 class LightGBMModel:
-    """NaN is handled by LightGBM itself."""
+    """imputation: none (default) = NaN is handled by LightGBM itself; median = NaN replaced
+    by the training median first (to compare with the native handling)."""
 
-    def __init__(self, early_stopping_rounds=50, seed=0, **params):
+    def __init__(self, early_stopping_rounds=50, seed=0, imputation="none", **params):
+        if imputation not in ("none", "median"):
+            raise ValueError("imputation must be 'none' or 'median'")
         self.early, self.seed, self.params = early_stopping_rounds, seed, params
+        self.imputation = imputation
+
+    def _fill(self, X):
+        if self.imputation == "none":
+            return X
+        return np.where(np.isnan(X), self.fill, X).astype(np.float32)
 
     def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
         import lightgbm as lgb
+        if self.imputation == "median":
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)  # never-observed columns
+                med = np.nanmedian(X, axis=0)
+            self.fill = np.where(np.isnan(med), 0.0, med).astype(np.float32)
+            X, X_val = self._fill(X), self._fill(X_val)
         self.model = lgb.LGBMClassifier(objective="binary", random_state=self.seed, verbose=-1,
                                         **self.params)
         self.model.fit(X, y, sample_weight=w, eval_set=[(X_val, y_val)],
@@ -85,7 +118,7 @@ class LightGBMModel:
         return self
 
     def predict(self, X):
-        return self.model.predict_proba(X)[:, 1]
+        return self.model.predict_proba(self._fill(X))[:, 1]
 
 
 class EBMModel:
@@ -131,7 +164,10 @@ class EBMModel:
         return self.model.predict_proba(X[:, self.used])[:, 1]
 
 
-MODELS = {"lr": LogisticModel, "lightgbm": LightGBMModel, "ebm": EBMModel}
+MODELS = {"lr": LogisticModel, "lightgbm": LightGBMModel, "ebm": EBMModel,
+          # imputation variants (settings in configs/models.yaml), compared in
+          # src.evaluation.robustness; not trained by default
+          "lr_median": LogisticModel, "lr_normal": LogisticModel, "lightgbm_median": LightGBMModel}
 
 
 def make_model(name: str, settings: dict, seed: int = 0):
