@@ -61,6 +61,21 @@ def test_features_match_a_slow_reference(window, history):
     assert X["never__last"].isna().all() and (X["never__wcount"] == 0).all()
 
 
+@pytest.mark.parametrize("history", [True, False])
+def test_hold_blanks_old_last_values(history):
+    s = {**S, "window_hours": 5, "full_history": history}
+    h, names = toy(), feature_names(["hr"], s)
+    keys = keys_of(h)
+    free = pd.DataFrame(build_features(h, keys, ["hr"], s), columns=names)
+    held = pd.DataFrame(build_features(h, keys, ["hr"], s, hold_hours={"hr": 3}), columns=names)
+    old = ~(free["hr__since"] <= 3)
+    assert held.loc[old, ["hr__last", "hr__since"]].isna().all().all()
+    pd.testing.assert_frame_equal(held[~old], free[~old])
+    others = [n for n in names if n not in ("hr__last", "hr__since")]
+    pd.testing.assert_frame_equal(held[others], free[others])
+    assert old.any() and (~old).any()
+
+
 def test_missing_hours_are_refused():
     h = toy(1)
     with pytest.raises(ValueError):

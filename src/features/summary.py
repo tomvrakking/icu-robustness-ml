@@ -1,7 +1,7 @@
 """Summary features at each prediction time T, using only bins h < T.
 
 Per variable: __last, __since, __w<stat> (last window_hours) and __h<stat> (since arrival).
-NaN = never measured.
+NaN = never measured. With a hold, __last and __since are NaN once the value is older than it.
 """
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ def check_settings(s: dict) -> None:
         raise ValueError("set window_hours and/or full_history: at least one is needed")
     if w is not None and w < 1:
         raise ValueError("window_hours must be at least 1")
+    hold = s.get("lab_hold_hours")
+    if hold is not None and hold < 0:
+        raise ValueError("lab_hold_hours must be 0 (no hold) or more")
 
 
 def _stats(s: dict) -> tuple:
@@ -81,7 +84,7 @@ def _running(values: pd.Series, stay: np.ndarray, how: str) -> np.ndarray:
 
 
 def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.ndarray,
-                    s: dict) -> np.ndarray:
+                    s: dict, hold: Optional[int] = None) -> np.ndarray:
     ws, hs = _stats(s)
     w = s["window_hours"]
     ok = ~np.isnan(x)
@@ -95,8 +98,10 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
     has = last_i >= start
     last = np.where(has, x[np.maximum(last_i, 0)], np.nan)
     since = np.where(has, np.arange(len(x)) - last_i + 1.0, np.nan)
-    if not s["full_history"]:
-        old = ~(since <= w)
+    last_seen = last
+    limits = [a for a in (None if s["full_history"] else w, hold) if a]
+    if limits:
+        old = ~(since <= min(limits))
         last, since = np.where(old, np.nan, last), np.where(old, np.nan, since)
 
     cols = [last] + ([since] if s["indicators"] else [])
@@ -109,7 +114,7 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
                 with np.errstate(invalid="ignore", divide="ignore"):
                     cols.append(np.clip(np.where(n_w > 0, t_w / n_w, np.nan), lo, hi))
             elif st == "delta":
-                last_w = np.where(n_w > 0, last, np.nan)
+                last_w = np.where(n_w > 0, last_seen, np.nan)
                 cols.append(last_w - _window(x, pos, w, _earliest))
             else:
                 cols.append({"min": lo, "max": hi, "count": n_w}[st])
@@ -126,7 +131,8 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
     return np.column_stack([c[rows].astype(np.float32) for c in cols])
 
 
-def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict) -> np.ndarray:
+def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict,
+           hold_hours: dict) -> np.ndarray:
     """Features for the rows of keys (stay_id, pred_hour)."""
     stay, hour = hourly["stay_id"].to_numpy(), hourly["hour"].to_numpy()
     new = np.r_[True, stay[1:] != stay[:-1]]
@@ -148,13 +154,18 @@ def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict) -
         raise ValueError("the hour before a prediction time is missing from the hourly table")
     blocks = [np.column_stack([T, T - hour[f]]).astype(np.float32)]
     for v in variables:
-        blocks.append(_variable_block(hourly[v].to_numpy(dtype=np.float64), stay, pos, rows, s))
+        blocks.append(_variable_block(hourly[v].to_numpy(dtype=np.float64), stay, pos, rows, s,
+                                      hold_hours.get(v)))
     return np.concatenate(blocks, axis=1)
 
 
 def build_features(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, settings: dict,
-                   static: Optional[np.ndarray] = None, chunk_stays: int = 2000) -> np.ndarray:
-    """Feature matrix, with the static columns appended at the end."""
+                   static: Optional[np.ndarray] = None, chunk_stays: int = 2000,
+                   hold_hours: Optional[dict] = None) -> np.ndarray:
+    """Feature matrix, with the static columns appended at the end.
+
+    hold_hours: {variable: hours} after which its last value is treated as missing.
+    """
     check_settings(settings)
     names = feature_names(variables, settings)
     n_static = 0 if static is None else static.shape[1]
@@ -162,7 +173,8 @@ def build_features(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, se
     if static is not None:
         X[:, len(names):] = static
     for hourly_part, where in _chunks(hourly, keys, chunk_stays):
-        X[where, :len(names)] = _chunk(hourly_part, keys.iloc[where], variables, settings)
+        X[where, :len(names)] = _chunk(hourly_part, keys.iloc[where], variables, settings,
+                                       hold_hours or {})
     return X
 
 

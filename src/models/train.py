@@ -70,13 +70,16 @@ class Featurizer:
 
     def __init__(self, ds: Dataset, settings: dict, chunk_stays: int):
         self.settings, self.chunk_stays, self.variables = settings, chunk_stays, ds.variables
+        self.labs = [v for v in ds.cfg.labs if v in ds.variables]
         train = ds.split.loc[ds.split["split"] == "train", "stay_id"]
         self.encoder = StaticEncoder().fit(ds.static[ds.static["stay_id"].isin(train)])
         self.names = feature_names(self.variables, settings) + self.encoder.names
 
     def __call__(self, hourly: pd.DataFrame, static: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
         st = self.encoder.transform(static, rows["stay_id"].to_numpy())
-        return build_features(hourly, rows, self.variables, self.settings, st, self.chunk_stays)
+        hold = self.settings.get("lab_hold_hours")
+        return build_features(hourly, rows, self.variables, self.settings, st, self.chunk_stays,
+                              hold_hours={v: hold for v in self.labs} if hold else None)
 
 
 def predict_rows(ds: Dataset, feat: Featurizer, rows: pd.DataFrame, models: dict,
@@ -146,6 +149,11 @@ def print_results(res: pd.DataFrame) -> None:
         print(res[cols].round(3).to_string(index=False))
 
 
+def set_lab_hold(mcfg: dict, hours) -> None:
+    if hours is not None:
+        mcfg["features"]["lab_hold_hours"] = hours
+
+
 def main() -> None:
     a = argparse.ArgumentParser()
     a.add_argument("--data", type=Path, required=True)
@@ -154,13 +162,18 @@ def main() -> None:
     a.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
     a.add_argument("--tasks", nargs="+", default=None)
     a.add_argument("--test", action="store_true", help="also score the test set")
+    a.add_argument("--lab-hold-hours", type=int, default=None, metavar="HOURS",
+                   help="hours a lab value stays usable as the last value (0 = no limit; "
+                        "default from the models config)")
     a = a.parse_args()
     ds = Dataset(a.data)
     tasks = a.tasks or ds.cfg.label_columns
     unknown = set(tasks) - set(ds.cfg.label_columns)
     if unknown:
         raise SystemExit(f"unknown tasks {sorted(unknown)}; known: {ds.cfg.label_columns}")
-    res = run(ds, yaml.safe_load(a.config.read_text()), a.out, a.models, tasks, a.test)
+    mcfg = yaml.safe_load(a.config.read_text())
+    set_lab_hold(mcfg, a.lab_hold_hours)
+    res = run(ds, mcfg, a.out, a.models, tasks, a.test)
     print_results(res)
     print("->", a.out)
 

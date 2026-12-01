@@ -42,7 +42,7 @@ python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 --
 - `src/data/labels.py`: a prediction every hour `T >= 4` using bins `h < T`; label = event in `(T, T+H]`, NaN if not at risk.
 - `src/data/events.py`, `src/data/split.py`: event times per outcome, split by patient.
 - `src/corruption/corruptions.py`: missing data, sensor artefacts and entry errors on the hourly table.
-- `src/features/summary.py`: per variable, last value, hours since, last 24 h stats and stats since arrival.
+- `src/features/summary.py`: per variable, last value, hours since, last 24 h stats and stats since arrival. A lab's last value is dropped after `lab_hold_hours` (8 h; `--lab-hold-hours` to change it).
 - `src/models/`: logistic regression, LightGBM and EBM, and the training script.
 - `src/evaluation/`: metrics with patient-level bootstrap CIs, leakage checks, paired comparison of runs.
 - `src/visualization/`: result figures and stay timelines.

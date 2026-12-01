@@ -44,6 +44,9 @@ def main(argv=None) -> int:
     p.add_argument("--disable", action="append", default=[], metavar="GROUP")
     p.add_argument("--enable", action="append", default=[], metavar="GROUP")
     p.add_argument("--time-basis", choices=["entered", "happened"], default=None)
+    p.add_argument("--lab-hold-hours", type=int, default=None, metavar="HOURS",
+                   help="hours a lab value stays usable as the last value (0 = no limit; "
+                        "default from the models config)")
     p.add_argument("--cache", type=Path, default=None)
     p.add_argument("--skip-build", action="store_true", help="reuse data/processed/<name>")
     p.add_argument("--skip-leakage", action="store_true")
@@ -81,7 +84,7 @@ def main(argv=None) -> int:
         ds = Dataset(data)
         print_results(run(ds, mcfg, out, a.models, ds.cfg.label_columns, with_test=a.test))
 
-    from src.models.train import DEFAULT_MODEL_CONFIG
+    from src.models.train import DEFAULT_MODEL_CONFIG, set_lab_hold
     from src.models.summary_models import MODELS
     if set(a.models) - set(MODELS):
         p.error(f"unknown models; known: {list(MODELS)}")
@@ -89,6 +92,7 @@ def main(argv=None) -> int:
     if a.time_basis:
         cfg.raw["timing"]["time_basis"] = a.time_basis
     mcfg = yaml.safe_load((a.models_config or DEFAULT_MODEL_CONFIG).read_text())
+    set_lab_hold(mcfg, a.lab_hold_hours)
     steps = ([] if a.skip_build else [("check raw files", check), ("build dataset", build)]) \
         + ([] if a.skip_leakage else [("leakage checks", leakage)]) + [("train models", train)]
     for i, (name, fn) in enumerate(steps, 1):
