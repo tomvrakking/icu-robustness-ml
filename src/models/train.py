@@ -116,9 +116,10 @@ class Featurizer:
                               hold_hours={v: hold for v in self.labs} if hold else None)
 
     def grid(self, hourly: pd.DataFrame) -> pd.DataFrame:
-        """Hourly grid with labs visible for lab_hold_hours (input of sequence models)."""
+        """Hourly grid with labs visible for grid_lab_hold_hours (input of sequence models;
+        null = off, the grid is returned unchanged)."""
         return hold_values(hourly, lab_hold(self.variables, self.labs,
-                                            self.settings.get("lab_hold_hours")))
+                                            self.settings.get("grid_lab_hold_hours")))
 
 
 def masked_hourly(ds: Dataset, stay_ids, setting: dict, seed: int) -> pd.DataFrame:

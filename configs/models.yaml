@@ -12,7 +12,8 @@ features:
   window_stats: [mean, min, max, count, delta]   # delta = last - first
   history_stats: [mean, min, max]
   indicators: true       # hours since last value and counts
-  lab_hold_hours: 8      # labs stay visible this long (grid and last value); 0 = no limit
+  lab_hold_hours: 8      # summary features: a lab's last value (and hours since) is missing after this; 0 = no limit
+  grid_lab_hold_hours: null  # hourly grid (Featurizer.grid): labs stay visible this long; null = off, 0 = no limit
 
 training:
   max_train_rows: 2000000   # random subset per task; null = all

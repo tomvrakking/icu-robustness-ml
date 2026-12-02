@@ -70,7 +70,16 @@ def test_featurizer_grid_holds_labs_only(tmp_path):
     from tests.test_models import MCFG, write_dataset
     ds = Dataset(write_dataset(tmp_path / "d", n=10))
     ds.hourly.loc[ds.hourly.hour == 2, "lactate"] = 3.0
-    feat = Featurizer(ds, MCFG["features"], 50)
+    feat = Featurizer(ds, {**MCFG["features"], "grid_lab_hold_hours": 8}, 50)
     g = feat.grid(ds.hourly).set_index(["stay_id", "hour"])
     assert (g.xs(0)["lactate"].loc[2:9] == 3.0).all() and np.isnan(g.xs(0)["lactate"].loc[10])
     pd.testing.assert_series_equal(g["map"], ds.hourly.set_index(["stay_id", "hour"])["map"])
+
+
+def test_featurizer_grid_off_by_default(tmp_path):
+    from src.models.train import Dataset, Featurizer
+    from tests.test_models import MCFG, write_dataset
+    assert MCFG["features"]["grid_lab_hold_hours"] is None and MCFG["features"]["lab_hold_hours"] == 8
+    ds = Dataset(write_dataset(tmp_path / "d", n=10))
+    g = Featurizer(ds, MCFG["features"], 50).grid(ds.hourly)
+    pd.testing.assert_frame_equal(g, ds.hourly.sort_values(["stay_id", "hour"]).reset_index(drop=True))

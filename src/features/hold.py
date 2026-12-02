@@ -1,8 +1,8 @@
 """Keep values visible in the hourly grid for a few hours after they are measured.
 
 Applied on the model side, after any corruption, so a removed value also disappears from
-the hours after it. The summary features read the real measurements instead and use the
-same limit through `lab_hold_hours`.
+the hours after it. Set by `grid_lab_hold_hours` (off by default). The summary features read
+the real measurements instead and have their own limit, `lab_hold_hours`.
 """
 from __future__ import annotations
 
