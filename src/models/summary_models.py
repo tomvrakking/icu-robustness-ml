@@ -146,6 +146,8 @@ class LightGBMModel:
     """imputation: none (default) = NaN is handled by LightGBM itself; median = NaN replaced
     by the training median first (to compare with the native handling)."""
 
+    imputation = "none"  # models saved before the option existed have no attribute
+
     def __init__(self, early_stopping_rounds=50, seed=0, imputation="none", **params):
         if imputation not in ("none", "median"):
             raise ValueError("imputation must be 'none' or 'median'")

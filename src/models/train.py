@@ -274,4 +274,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # run through the module so saved bundles point at src.models.train, not __main__
+    from src.models.train import main
     main()
