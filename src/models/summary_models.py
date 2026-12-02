@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import warnings
 
 import numpy as np
@@ -9,6 +10,19 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
 
 from src.models.imputation import fill_values
+
+
+def n_cpus() -> int:
+    """CPUs this job may use: OMP_NUM_THREADS (set by slurm/jed.sbatch), else the CPUs the
+    process is allowed on. LightGBM and EBM would otherwise use every core of the machine,
+    which on a shared node (or half a node in Slurm) makes them very slow."""
+    env = os.environ.get("OMP_NUM_THREADS") or os.environ.get("SLURM_CPUS_PER_TASK")
+    if env and env.isdigit() and int(env) > 0:
+        return int(env)
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # macOS
+        return os.cpu_count() or 1
 
 
 def _one_blas_thread():
@@ -168,7 +182,7 @@ class LightGBMModel:
             self.fill = np.where(np.isnan(med), 0.0, med).astype(np.float32)
             X, X_val = self._fill(X), self._fill(X_val)
         self.model = lgb.LGBMClassifier(objective="binary", random_state=self.seed, verbose=-1,
-                                        **self.params)
+                                        **{"n_jobs": n_cpus(), **self.params})
         self.model.fit(X, y, sample_weight=w, eval_set=[(X_val, y_val)],
                        eval_sample_weight=None if w_val is None else [w_val],
                        eval_metric="binary_logloss",
@@ -212,7 +226,8 @@ class EBMModel:
         self.model = ExplainableBoostingClassifier(
             feature_names=[names[i] for i in self.used],
             feature_types=["continuous"] * len(self.used),
-            outer_bags=self.outer_bags, random_state=self.seed, **self.params)
+            outer_bags=self.outer_bags, random_state=self.seed,
+            **{"n_jobs": n_cpus(), **self.params})
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="Missing values detected")
             self.model.fit(X[:, self.used], y, sample_weight=w, bags=bags)

@@ -21,6 +21,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from src.config import load_data_config
+from src.models.summary_models import n_cpus
 
 CATEGORICAL = ["admission_type", "admission_location", "first_careunit"]
 
@@ -83,7 +84,7 @@ def make_models(seed: int):
         "lightgbm": lambda: lgb.LGBMClassifier(
             n_estimators=2000, learning_rate=0.03, num_leaves=31, min_child_samples=200,
             subsample=0.8, subsample_freq=1, colsample_bytree=0.5, reg_lambda=1.0,
-            random_state=seed, verbose=-1),
+            random_state=seed, verbose=-1, n_jobs=n_cpus()),
     }
 
 
