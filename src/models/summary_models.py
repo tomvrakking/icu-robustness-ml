@@ -86,11 +86,13 @@ class LogisticModel:
         for j, i in enumerate(self.flag_cols):
             self._scale(n + j, np.isnan(X[:, i]).astype(np.float64))
         Z, Zv = self._prepare(X), self._prepare(X_val)
-        best = None
+        best, self.candidates, self.tuning_loss = None, {}, {}  # every C is kept
         for C in self.C:
             m = LogisticRegression(C=C, max_iter=self.max_iter, random_state=self.seed).fit(
                 Z, y, sample_weight=w)
+            self.candidates[C] = m
             loss = log_loss(y_val, m.predict_proba(Zv)[:, 1], labels=[0, 1], sample_weight=w_val)
+            self.tuning_loss[C] = float(loss)
             if best is None or loss < best:
                 best, self.model = loss, m
                 self.info = {"C": C, "iterations": int(m.n_iter_[0]),
@@ -134,6 +136,10 @@ class LogisticModel:
 
     def predict(self, X):
         return self.model.predict_proba(self._prepare(X))[:, 1]
+
+    def predict_each_C(self, X) -> dict:
+        Z = self._prepare(X)
+        return {C: m.predict_proba(Z)[:, 1] for C, m in self.candidates.items()}
 
 
 class LightGBMModel:

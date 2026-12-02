@@ -151,7 +151,8 @@ def _color(key: str, others: dict) -> str:
     return others.setdefault(key, OTHER_COLORS[min(len(others), len(OTHER_COLORS) - 1)])
 
 
-def plot(res: pd.DataFrame, metric: str, experiments: dict, path: Path) -> None:
+def plot(res: pd.DataFrame, metric: str, experiments: dict, path: Path,
+         title: str = None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -189,8 +190,8 @@ def plot(res: pd.DataFrame, metric: str, experiments: dict, path: Path) -> None:
     handles, names = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, names, loc="lower center", ncol=min(len(names), 3), frameon=False,
                fontsize=9)
-    fig.suptitle(f"Change in {metric.upper()} vs clean data (affected predictions; 95 % paired "
-                 f"patient bootstrap; {int(res['n_draws'].max())} draw(s) per level)",
+    fig.suptitle(title or f"Change in {metric.upper()} vs clean data (affected predictions; 95 % "
+                          f"paired patient bootstrap; {int(res['n_draws'].max())} draw(s) per level)",
                  fontsize=11, color="#191919")
     fig.tight_layout(rect=(0, 0.04 + 0.025 * ((len(names) - 1) // 3), 1, 1))
     fig.savefig(path, dpi=200, facecolor="white")

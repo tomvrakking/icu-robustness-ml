@@ -16,7 +16,8 @@ features:
 
 training:
   max_train_rows: 2000000   # random subset per task; null = all
-  max_tuning_rows: 300000   # validation rows for tuning
+  tuning_patients: 0.15     # share of training patients kept to choose settings; null = use val
+  max_tuning_rows: 300000   # tuning rows
   chunk_stays: 2000
 
 # Lists are tuned on validation log loss. No class weights (calibration).
