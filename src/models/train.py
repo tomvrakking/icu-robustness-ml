@@ -17,6 +17,7 @@ import yaml
 
 from src.config import REPO_ROOT, DataConfig
 from src.evaluation.metrics import evaluate, reliability
+from src.features.hold import hold_values, lab_hold
 from src.features.summary import StaticEncoder, build_features, feature_names
 from src.models.summary_models import MODELS, make_model
 
@@ -80,6 +81,11 @@ class Featurizer:
         hold = self.settings.get("lab_hold_hours")
         return build_features(hourly, rows, self.variables, self.settings, st, self.chunk_stays,
                               hold_hours={v: hold for v in self.labs} if hold else None)
+
+    def grid(self, hourly: pd.DataFrame) -> pd.DataFrame:
+        """Hourly grid with labs visible for lab_hold_hours (input of sequence models)."""
+        return hold_values(hourly, lab_hold(self.variables, self.labs,
+                                            self.settings.get("lab_hold_hours")))
 
 
 def predict_rows(ds: Dataset, feat: Featurizer, rows: pd.DataFrame, models: dict,
