@@ -1,6 +1,7 @@
 """Logistic regression, LightGBM and EBM with the same fit / predict interface."""
 from __future__ import annotations
 
+import contextlib
 import warnings
 
 import numpy as np
@@ -10,22 +11,36 @@ from sklearn.metrics import log_loss
 from src.models.imputation import fill_values
 
 
+def _one_blas_thread():
+    """Limits BLAS to one thread if threadpoolctl can (needs version 3.1 or newer)."""
+    try:
+        from threadpoolctl import threadpool_limits
+        return threadpool_limits(1, "blas")
+    except Exception:
+        return contextlib.nullcontext()
+
+
 class LogisticModel:
     """Imputation, missing flags, standardisation, then L2 logistic regression.
 
     imputation: median_flags (default) = training median + a 0/1 "missing" column per
     variable; median = training median only; normal = typical normal value (median for
     variables without one) + the missing columns. See src.models.imputation.
+    iterative = each feature predicted from its most correlated features (IterativeImputer,
+    fitted on a training subsample) + the missing columns.
     """
 
-    IMPUTATIONS = ("median_flags", "median", "normal")
+    IMPUTATIONS = ("median_flags", "median", "normal", "iterative")
 
-    def __init__(self, C=(0.01,), clip_sd=10, max_iter=500, seed=0, imputation="median_flags"):
+    def __init__(self, C=(0.01,), clip_sd=10, max_iter=500, seed=0, imputation="median_flags",
+                 iterative_rows=50_000, iterative_neighbours=20, iterative_rounds=5):
         if imputation not in self.IMPUTATIONS:
             raise ValueError(f"imputation must be one of {self.IMPUTATIONS}")
         self.C = [C] if np.isscalar(C) else list(C)
         self.clip_sd, self.max_iter, self.seed = clip_sd, max_iter, seed
         self.imputation = imputation
+        self.iterative = (iterative_rows, iterative_neighbours, iterative_rounds)
+        self.imputer = None
 
     def _prepare(self, X):
         n = X.shape[1]
@@ -33,7 +48,8 @@ class LogisticModel:
         for a in range(0, len(X), 100_000):  # in slices to save memory
             x, z = X[a:a + 100_000], Z[a:a + 100_000]
             nan = np.isnan(x)
-            z[:, :n] = np.where(nan, self.median, x)
+            imputer = getattr(self, "imputer", None)  # older saved models have none
+            z[:, :n] = self._impute(x) if imputer is not None else np.where(nan, self.median, x)
             z[:, n:] = nan[:, self.flag_cols]
             z -= self.mean
             z /= self.sd
@@ -51,6 +67,8 @@ class LogisticModel:
         k = n + len(self.flag_cols)
         self.median = np.zeros(n, np.float32)
         self.mean, self.sd = np.zeros(k, np.float32), np.ones(k, np.float32)
+        if self.imputation == "iterative":
+            sub = self._fit_imputer(X)
         for i in range(n):
             col = X[:, i].astype(np.float64)
             ok = ~np.isnan(col)
@@ -60,7 +78,10 @@ class LogisticModel:
                 normal = fill_values(names[i:i + 1], "normal")[0]
                 if not np.isnan(normal):
                     self.median[i] = normal  # the fill value (named median for history)
-            col[~ok] = self.median[i]
+            if self.imputation == "iterative":
+                col = sub[:, i]  # scaled on the imputed subsample
+            else:
+                col[~ok] = self.median[i]
             self._scale(i, col)
         for j, i in enumerate(self.flag_cols):
             self._scale(n + j, np.isnan(X[:, i]).astype(np.float64))
@@ -75,6 +96,36 @@ class LogisticModel:
                 self.info = {"C": C, "iterations": int(m.n_iter_[0]),
                              "converged": bool(m.n_iter_[0] < self.max_iter)}
         return self
+
+    def _fit_imputer(self, X):
+        """Fits the imputer on a training subsample and returns that subsample imputed."""
+        from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+        from sklearn.impute import IterativeImputer
+        from sklearn.linear_model import BayesianRidge
+        rows, neighbours, rounds = self.iterative
+        rng = np.random.default_rng(self.seed)
+        sub = X[np.sort(rng.choice(len(X), rows, replace=False))] if len(X) > rows else X
+        # never-observed columns are set to 0 (keep_empty_features breaks the imputer in 1.3)
+        self.empty = np.isnan(sub).all(axis=0)
+        self.imputer = IterativeImputer(
+            estimator=BayesianRidge(), initial_strategy="median", max_iter=rounds,
+            n_nearest_features=min(neighbours, X.shape[1] - 1) or None, skip_complete=True,
+            random_state=self.seed)
+        # many tiny regressions: multithreaded BLAS makes them ~50x slower
+        with warnings.catch_warnings(), _one_blas_thread():
+            warnings.simplefilter("ignore")  # convergence warnings after `rounds` rounds
+            self.imputer.fit(self._zero_empty(sub))
+        return self._impute(sub)
+
+    def _zero_empty(self, x):
+        x = x.copy()
+        x[:, self.empty] = np.nan_to_num(x[:, self.empty])
+        return x
+
+    def _impute(self, x):
+        with warnings.catch_warnings(), _one_blas_thread():
+            warnings.simplefilter("ignore")
+            return self.imputer.transform(self._zero_empty(x)).astype(np.float32)
 
     def _scale(self, i, col):
         self.mean[i] = col.mean()
@@ -167,8 +218,14 @@ class EBMModel:
 MODELS = {"lr": LogisticModel, "lightgbm": LightGBMModel, "ebm": EBMModel,
           # imputation variants (settings in configs/models.yaml), compared in
           # src.evaluation.robustness; not trained by default
-          "lr_median": LogisticModel, "lr_normal": LogisticModel, "lightgbm_median": LightGBMModel}
+          "lr_median": LogisticModel, "lr_normal": LogisticModel, "lightgbm_median": LightGBMModel,
+          "lr_iterative": LogisticModel, "lr_masked": LogisticModel,
+          "lightgbm_masked": LightGBMModel}
+
+# settings used by the training loop, not by the model itself
+TRAINING_SETTINGS = ("mask_missing",)
 
 
 def make_model(name: str, settings: dict, seed: int = 0):
+    settings = {k: v for k, v in settings.items() if k not in TRAINING_SETTINGS}
     return MODELS[name](seed=seed, **settings)

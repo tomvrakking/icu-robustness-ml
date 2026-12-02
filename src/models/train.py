@@ -88,6 +88,24 @@ class Featurizer:
                                             self.settings.get("lab_hold_hours")))
 
 
+def masked_hourly(ds: Dataset, stay_ids, setting: dict, seed: int) -> pd.DataFrame:
+    """Hourly table of `stay_ids` where a share `frac_stays` of the stays loses part of its
+    measured values (random_missing, one fraction from `fracs` per stay)."""
+    from src.corruption.corruptions import random_missing
+    stays = np.unique(np.asarray(stay_ids))
+    rng = np.random.default_rng(seed)
+    hit = stays[rng.random(len(stays)) < setting["frac_stays"]]
+    level = dict(zip(hit, rng.choice(setting["fracs"], len(hit))))
+    h = ds.hourly[ds.hourly["stay_id"].isin(stays)]
+    parts = [h[~h["stay_id"].isin(hit)]]
+    for i, frac in enumerate(setting["fracs"]):
+        ids = [s for s, f in level.items() if f == frac]
+        if ids:
+            part = h[h["stay_id"].isin(ids)]
+            parts.append(random_missing(part, frac, seed=seed + i, cfg=ds.cfg).data[h.columns])
+    return pd.concat(parts, ignore_index=True).sort_values(["stay_id", "hour"], ignore_index=True)
+
+
 def predict_rows(ds: Dataset, feat: Featurizer, rows: pd.DataFrame, models: dict,
                  max_rows: int = 200_000) -> dict:
     """Predictions of each model, computed in slices to save memory."""
@@ -117,18 +135,25 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
         X, Xv = feat(ds.hourly, ds.static, tr), feat(ds.hourly, ds.static, tune)
         print(f"{task}: {X.shape[0]} training rows, {X.shape[1]} features "
               f"({time.time() - t0:.0f}s)", flush=True)
-        fitted = {}
+        fitted, masked = {}, {}
         for name in models:
             t0 = time.time()
+            mask = mcfg["models"][name].get("mask_missing")
+            Xt = X
+            if mask:  # train on stays that lost part of their values, tune on clean ones
+                key = repr(sorted(mask.items()))
+                if key not in masked:
+                    masked[key] = feat(masked_hourly(ds, tr["stay_id"], mask, seed), ds.static, tr)
+                Xt = masked[key]
             model = make_model(name, mcfg["models"][name], seed).fit(
-                X, tr["y"].to_numpy(), Xv, tune["y"].to_numpy(), tr["subject_id"].to_numpy(), feat.names,
+                Xt, tr["y"].to_numpy(), Xv, tune["y"].to_numpy(), tr["subject_id"].to_numpy(), feat.names,
                 w=tr["w"].to_numpy(), w_val=tune["w"].to_numpy())
             folder = out / task / name
             folder.mkdir(parents=True, exist_ok=True)
             joblib.dump({"model": model, "featurizer": feat, "task": task}, folder / "bundle.joblib")
             fitted[name] = model
             print(f"  {name:9s} trained in {time.time() - t0:.0f}s {model.info}", flush=True)
-        del X, Xv
+        del X, Xv, masked
         for part in ["val", "test"] if with_test else ["val"]:
             d = ds.rows(task, part, weighting)
             t0 = time.time()

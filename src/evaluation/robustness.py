@@ -56,7 +56,10 @@ EXPERIMENTS = {
 LABELS = {"lr": "Logistic regression (median + flags)", "lightgbm": "LightGBM (native missing)",
           "ebm": "EBM", "lr_median": "Logistic regression (median, no flags)",
           "lr_normal": "Logistic regression (normal values + flags)",
-          "lightgbm_median": "LightGBM (median)"}
+          "lightgbm_median": "LightGBM (median)",
+          "lr_iterative": "Logistic regression (iterative imputation + flags)",
+          "lr_masked": "Logistic regression (trained with masked values)",
+          "lightgbm_masked": "LightGBM (trained with masked values)"}
 # fixed colour per model, never by rank (validated categorical palette, light mode)
 COLORS = {"lr": "#257de0", "lightgbm": "#f47230", "ebm": "#00b894", "lr_median": "#f2a600",
           "lr_normal": "#ee7fac", "lightgbm_median": "#008a17"}
