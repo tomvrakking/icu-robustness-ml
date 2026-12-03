@@ -258,6 +258,11 @@ def main() -> None:
                         "default from the models config)")
     a.add_argument("--seed", type=int, default=None,
                    help="changes row subsets, tuning patients and model seeds (default from config)")
+    a.add_argument("--max-train-rows", default=None, metavar="N|all",
+                   help="training rows per task (all = no cap; default from config)")
+    a.add_argument("--trajectory", action="store_true",
+                   help="add the trend, threshold and index features (TRAJECTORY in "
+                        "src.features.summary)")
     a = a.parse_args()
     ds = Dataset(a.data)
     tasks = a.tasks or ds.cfg.label_columns
@@ -268,6 +273,10 @@ def main() -> None:
     set_lab_hold(mcfg, a.lab_hold_hours)
     if a.seed is not None:
         mcfg["seed"] = a.seed
+    if a.max_train_rows is not None:
+        mcfg["training"]["max_train_rows"] = None if a.max_train_rows == "all" else int(a.max_train_rows)
+    if a.trajectory:
+        mcfg["features"]["trajectory"] = "default"
     res = run(ds, mcfg, a.out, a.models, tasks, a.test)
     print_results(res)
     print("->", a.out)

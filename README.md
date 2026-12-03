@@ -28,6 +28,9 @@ python -m src.visualization.tuning --tuning data/results/full_tuning --results d
 # all of it on Jed, in chained jobs (checks, build, tune, one job per seed, summary)
 bash slurm/full_run.sh full
 
+# then, on the same seeds: all training rows (--max-train-rows all), trend features (--trajectory), both
+bash slurm/improve_run.sh full
+
 # variants (--cache reuses the split event files of the full run)
 python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_no_treat --disable treatments --cache data/interim/full
 python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_happened --time-basis happened --cache data/interim/full
@@ -54,7 +57,7 @@ python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 --
 - `src/data/labels.py`: a prediction every hour `T >= 4` using bins `h < T`; label = event in `(T, T+H]`, NaN if not at risk.
 - `src/data/events.py`, `src/data/split.py`: event times per outcome, split by patient.
 - `src/corruption/corruptions.py`: missing data, sensor artefacts and entry errors on the hourly table.
-- `src/features/summary.py`: per variable, last value, hours since, last 24 h stats and stats since arrival. A lab's last value is dropped after `lab_hold_hours` (8 h; `--lab-hold-hours` to change it). `src/features/hold.py` can instead keep labs visible in the hourly grid (`grid_lab_hold_hours`, off by default).
+- `src/features/summary.py`: per variable, last value, hours since, last 24 h stats and stats since arrival. A lab's last value is dropped after `lab_hold_hours` (8 h; `--lab-hold-hours` to change it). With `trajectory` (`--trajectory`), also trends over 2 and 6 h, change from the stay's own baseline, share of hours past thresholds (MAP < 65, heart rate > 100, ...), shock index and 6 h urine and fluid totals. `src/features/hold.py` can instead keep labs visible in the hourly grid (`grid_lab_hold_hours`, off by default).
 - `src/models/`: logistic regression, LightGBM and EBM, and the training script.
 - `src/evaluation/`: metrics with patient-level bootstrap CIs, leakage checks, paired comparison of runs.
 - `src/visualization/`: result figures, tuning figures and learning curves, stay timelines.
