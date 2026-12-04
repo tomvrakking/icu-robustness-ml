@@ -98,3 +98,55 @@ def test_imputation_variants(trained):
     assert np.isfinite(lgb.predict(X)).all() and not np.isnan(lgb.fill).any()
     with pytest.raises(ValueError):
         make_model("lr", {"imputation": "mean"})
+
+
+def test_clinical_scenarios_with_plausibility_filter(trained, capsys):
+    root, data = trained
+    # admission clock times so that the night scenario can run
+    ds = Dataset(data)
+    stays = ds.split[["stay_id"]].copy()
+    stays["intime"] = pd.Timestamp("2150-01-01 20:00") + pd.to_timedelta(stays["stay_id"] % 24,
+                                                                         unit="h")
+    stays.to_parquet(data / "stays.parquet", index=False)
+    robustness.main(["--data", str(data), "--results", str(root / "res"), "--models", "lr",
+                     "lightgbm", "--experiments", "clinical", "spike_size", "--filter",
+                     "--bootstrap", "5", "--hist-variable", "map", "--out", str(root / "clin")])
+    printed = capsys.readouterr().out
+    assert "PROBLEM" not in printed and printed.count("-> OK") >= 2
+    res = pd.read_csv(root / "clin" / "robustness_val.csv")
+    assert set(robustness.GROUPS["clinical"]) <= set(res.experiment)
+    zero = res[(res.level == 0) & (res.rows == "all")]
+    assert np.allclose(zero[["auroc_delta", "auprc_delta"]], 0, atol=1e-12)
+    # filtered variants only for scenarios that change values
+    filt = res[res.model.str.endswith("+filter")]
+    assert set(filt.experiment) == {e for e in res.experiment.unique()
+                                    if robustness.EXPERIMENTS[e].get("filterable")}
+    chk = pd.read_csv(root / "clin" / "checks_val.csv")
+    # spikes push map below 0 / above 250 sometimes: the filter removes them; a 30 mmHg
+    # offset on a map around 85 never leaves the range
+    assert chk.loc[(chk.experiment == "spike_size") & (chk.level == 10),
+                   "removed_by_filter"].iloc[0] > 0
+    assert chk.loc[(chk.experiment == "bp_offset") & (chk.level == 30),
+                   "removed_by_filter"].iloc[0] == 0
+    # one figure page for the basic experiment, two for the nine clinical ones
+    pages = sorted(p.name for p in (root / "clin").glob("robustness_auroc_val*.png"))
+    assert len(pages) == 3, pages
+    summ = pd.read_csv(root / "clin" / "summary_auprc_val.csv", index_col=0)
+    assert {"lr", "lightgbm", "lr+filter"} <= set(summ.index)
+
+
+def test_experiment_groups_and_night_skip(trained, capsys):
+    root, data = trained
+    assert robustness.resolve_experiments(["basic", "lab_gap", "basic"]) == \
+        robustness.GROUPS["basic"] + ["lab_gap"]
+    with pytest.raises(SystemExit):
+        robustness.resolve_experiments(["nonsense"])
+    f = data / "stays.parquet"
+    if f.exists():
+        f.unlink()
+    robustness.main(["--data", str(data), "--results", str(root / "res"), "--models", "lr",
+                     "--experiments", "night_sparse", "lab_delay", "--max-patients", "6",
+                     "--bootstrap", "3", "--out", str(root / "night")])
+    assert "night_sparse skipped" in capsys.readouterr().out
+    res = pd.read_csv(root / "night" / "robustness_val.csv")
+    assert set(res.experiment) == {"lab_delay"}
