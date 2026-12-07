@@ -65,9 +65,10 @@ for st in "${STAGES[@]}"; do
     [ $started = 1 ] || continue
     extra=()
     case $st in
-        checks)  extra=(--time=8:00:00 --cpus-per-task=16 --mem=110G) ;;
+        # academic partition: at most 7000 MB per core requested
+        checks)  extra=(--time=8:00:00 --cpus-per-task=16 --mem=104G) ;;
         final)   extra=(--array=0-$((${#SEEDS[@]} - 1))) ;;
-        summary) extra=(--time=1:00:00 --cpus-per-task=2 --mem=16G) ;;
+        summary) extra=(--time=1:00:00 --cpus-per-task=4 --mem=16G) ;;
     esac
     id=$(sbatch --parsable ${dep[@]+"${dep[@]}"} ${extra[@]+"${extra[@]}"} --job-name="${NAME}_${st}" \
         slurm/jed.sbatch bash slurm/full_run.sh stage "$st" "$NAME")
