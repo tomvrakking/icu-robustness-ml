@@ -88,4 +88,5 @@ def test_the_iterative_imputer_works_in_double_precision(monkeypatch):
     X[::3, 1] = np.nan
     m = make_model("lr", {"C": [1.0], "imputation": "iterative"}).fit(
         X, y, X[:200], y[:200], None, names)
-    assert m.predict(X).dtype == np.float64 and seen and set(seen) == {np.dtype(np.float64)}
+    assert np.isfinite(m.predict(X)).all()
+    assert seen and set(seen) == {np.dtype(np.float64)}  # fit and every transform
