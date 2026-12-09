@@ -6,17 +6,36 @@ import pandas as pd
 import pytest
 import yaml
 
-from src.models.train import Dataset, fit_and_tuning_rows, model_settings, run, tuning_patients
-from src.models.tune import DEFAULT_TUNING_CONFIG, Scorer, choose, merge, tune
-from tests.test_models import data, small  # noqa: F401  (data is a fixture)
+from src.models.registry import Model, register
+from src.data.dataset import Dataset
+from src.models.train import fit_and_tuning_rows, model_settings, run, tuning_patients
+from src.config import deep_merge, load_tuning_config
+from src.models.tune import Scorer, choose, tune
+from tests.helpers import small
+
+
+@register("small_tree")  # a model outside the built-in searches, tuned by a grid
+class SmallTree(Model):
+    def __init__(self, max_depth=3, min_samples_leaf=20, seed=0):
+        self.max_depth, self.min_samples_leaf, self.seed = max_depth, min_samples_leaf, seed
+
+    def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
+        from sklearn.ensemble import HistGradientBoostingClassifier  # accepts NaN
+        self.model = HistGradientBoostingClassifier(
+            max_depth=self.max_depth, min_samples_leaf=self.min_samples_leaf, max_iter=20,
+            random_state=self.seed).fit(X, y, sample_weight=w)
+        self.info = {}
+        return self
+
+    def predict(self, X):
+        return self.model.predict_proba(X)[:, 1]
 
 
 def quick():
-    t = yaml.safe_load(DEFAULT_TUNING_CONFIG.read_text())
-    return merge(t, t.pop("quick"))
+    return load_tuning_config(quick=True)
 
 
-def test_tuning_patients_come_from_training_only(data):  # noqa: F811
+def test_tuning_patients_come_from_training_only(data):
     ds = Dataset(data)
     m = small()
     held = tuning_patients(ds, 0.2, 0)
@@ -32,7 +51,7 @@ def test_tuning_patients_come_from_training_only(data):  # noqa: F811
     assert set(val.subject_id) <= set(ds.split.loc[ds.split.split == "val", "subject_id"])
 
 
-def test_validation_data_no_longer_changes_the_model(data, tmp_path):  # noqa: F811
+def test_validation_data_no_longer_changes_the_model(data, tmp_path):
     import joblib
     ds = Dataset(data)
     m = small()
@@ -47,7 +66,7 @@ def test_validation_data_no_longer_changes_the_model(data, tmp_path):  # noqa: F
     assert a.info == b.info
 
 
-def test_per_task_settings(data, tmp_path):  # noqa: F811
+def test_per_task_settings(data, tmp_path):
     m = small()
     m["models"]["lr"]["per_task"] = {"vaso_4h": {"C": [1e-6]}}
     assert model_settings(m, "lr", "vaso_4h")["C"] == [1e-6]
@@ -79,11 +98,15 @@ def test_scorer_skill_is_zero_for_the_event_rate_and_paired():
     assert good["skill"] > 0.5 and good["boot"].shape == (50,)
 
 
-def test_tune_writes_a_config_that_train_uses(data, tmp_path):  # noqa: F811
+def test_tune_writes_a_config_that_train_uses(data, tmp_path):
     from src.evaluation import robustness, seeds
     ds = Dataset(data)
     m = small()
-    best = tune(ds, m, quick(), tmp_path / "tuning", ["vaso_4h", "mortality_24h"])
+    # a plugin model with a grid of its own
+    m["models"]["small_tree"] = {}
+    tq = quick()
+    tq["grids"]["models"] = {"small_tree": {"max_depth": [2, 4], "min_samples_leaf": [200, 50]}}
+    best = tune(ds, m, tq, tmp_path / "tuning", ["vaso_4h", "mortality_24h"])
     for f in ("features", "lr", "lightgbm", "ebm", "recheck"):
         t = pd.read_csv(tmp_path / "tuning" / f"{f}.csv")
         assert len(t) and "boot" not in t and "stay_id" not in t
@@ -92,11 +115,17 @@ def test_tune_writes_a_config_that_train_uses(data, tmp_path):  # noqa: F811
     assert set(loaded["models"]["lightgbm_masked"]["per_task"]) == {"vaso_4h", "mortality_24h"}
     assert loaded["models"]["lr_masked"]["mask_missing"] == m["models"]["lr_masked"]["mask_missing"]
     assert loaded["features"]["window_hours"] in quick()["features"]["window_hours"]
+    # a plugin model with a grid in tuning.yaml is searched and gets its own per-task choice
+    grid = tq["grids"]["models"]["small_tree"]
+    combos = int(np.prod([len(v) for v in grid.values()]))
+    assert len(pd.read_csv(tmp_path / "tuning" / "small_tree.csv")) == 2 * combos  # 2 tasks
+    for task in ("vaso_4h", "mortality_24h"):
+        assert loaded["models"]["small_tree"]["per_task"][task]["max_depth"] in grid["max_depth"]
 
     models = ["lr", "lightgbm", "ebm", "lr_masked"]
     run(ds, m, tmp_path / "before", models, ["vaso_4h"], False)
     for s in (0, 1):
-        res = run(ds, merge(loaded, {"seed": s}), tmp_path / f"seed{s}", models, ["vaso_4h"], False)
+        res = run(ds, deep_merge(loaded, {"seed": s}), tmp_path / f"seed{s}", models, ["vaso_4h"], False)
         assert (res["auroc"] > 0.8).all() and (res["seed"] == s).all()
         robustness.main(["--data", str(data), "--results", str(tmp_path / f"seed{s}"),
                          "--bootstrap", "10", "--experiments", "random_missing"])
@@ -125,8 +154,26 @@ def test_tune_writes_a_config_that_train_uses(data, tmp_path):  # noqa: F811
                     "learning_curves_lightgbm.png", "learning_curves_lr.png"}
 
 
-def test_tune_refuses_to_tune_on_validation(data, tmp_path):  # noqa: F811
+def test_tune_refuses_to_tune_on_validation(data, tmp_path):
     m = small()
     m["training"]["tuning_patients"] = None
     with pytest.raises(SystemExit):
         tune(Dataset(data), m, quick(), tmp_path, ["vaso_4h"])
+
+
+def test_a_grid_is_only_for_models_without_a_built_in_search():
+    from src.models.tune import grids_of
+    m = small()
+    with pytest.raises(SystemExit, match="lr_masked.*lr search"):
+        grids_of(m, {"grids": {"models": {"lr_masked": {"C": [1]}}}})
+    with pytest.raises(SystemExit, match="not in the models config"):
+        grids_of(m, {"grids": {"models": {"nope": {"a": [1]}}}})
+    assert grids_of(m, {}) == {}
+
+
+def test_tuning_skips_the_tasks_training_would_skip(data, capsys):
+    from src.models.tune import Rows
+    m = small()
+    m["training"]["min_event_patients"] = 10 ** 6
+    assert Rows(Dataset(data), m, ["vaso_4h"], 1000, 0).parts == {}
+    assert "vaso_4h: SKIPPED" in capsys.readouterr().out

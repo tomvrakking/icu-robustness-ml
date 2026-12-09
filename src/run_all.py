@@ -1,6 +1,7 @@
 """Run the whole pipeline: check files, build dataset, leakage checks, train.
 
     python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name trial --sample-patients 2000
+    python -m src.run_all --mimic-dir data/raw/mimiciv-demo/2.2 --name demo --profile demo
 
 Errors only show the type and line, since messages can contain patient values
 (use --show-errors to see them).
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from src.config import REPO_ROOT, load_data_config
+from src.config import REPO_ROOT, load_data_config, load_model_config
 
 
 def safe_error(e: BaseException) -> str:
@@ -39,8 +40,11 @@ def main(argv=None) -> int:
     p.add_argument("--name", required=True, help="name of the output folders")
     p.add_argument("--data-root", type=Path, default=REPO_ROOT / "data")
     p.add_argument("--sample-patients", type=int, default=None)
-    p.add_argument("--models", nargs="+", default=["lr", "lightgbm", "ebm"])
+    p.add_argument("--models", nargs="+", default=None,
+                   help="model blocks of the models config; all = every one (default: default_models)")
     p.add_argument("--models-config", type=Path, default=None)
+    p.add_argument("--profile", default=None,
+                   help="configs/profiles/<name>.yaml (e.g. demo for the 100-patient demo)")
     p.add_argument("--disable", action="append", default=[], metavar="GROUP")
     p.add_argument("--enable", action="append", default=[], metavar="GROUP")
     p.add_argument("--time-basis", choices=["entered", "happened"], default=None)
@@ -80,19 +84,23 @@ def main(argv=None) -> int:
         run_checks(data, mcfg)
 
     def train():
-        from src.models.train import Dataset, print_results, run
+        from src.data.dataset import Dataset
+        from src.models.train import print_results, run
         ds = Dataset(data)
-        print_results(run(ds, mcfg, out, a.models, ds.cfg.label_columns, with_test=a.test))
+        print_results(run(ds, mcfg, out, models, ds.cfg.label_columns, with_test=a.test))
 
-    from src.models.train import DEFAULT_MODEL_CONFIG, set_lab_hold
-    from src.models.summary_models import MODELS
-    if set(a.models) - set(MODELS):
-        p.error(f"unknown models; known: {list(MODELS)}")
-    cfg = load_data_config().with_groups(enable=a.enable, disable=a.disable)
+    from src.models.train import set_lab_hold
+    cfg = load_data_config(profile=a.profile).with_groups(enable=a.enable, disable=a.disable)
     if a.time_basis:
         cfg.raw["timing"]["time_basis"] = a.time_basis
-    mcfg = yaml.safe_load((a.models_config or DEFAULT_MODEL_CONFIG).read_text())
+    mcfg = load_model_config(a.models_config, a.profile)
     set_lab_hold(mcfg, a.lab_hold_hours)
+    from src.models.registry import check_names, model_names
+    models = model_names(mcfg, a.models)
+    try:
+        check_names(mcfg, models)
+    except (ValueError, KeyError) as e:
+        p.error(str(e))
     steps = ([] if a.skip_build else [("check raw files", check), ("build dataset", build)]) \
         + ([] if a.skip_leakage else [("leakage checks", leakage)]) + [("train models", train)]
     for i, (name, fn) in enumerate(steps, 1):

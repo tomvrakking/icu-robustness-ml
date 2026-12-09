@@ -5,9 +5,10 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from src.models.summary_models import make_model
-from src.models.train import Dataset, masked_hourly, run
-from tests.test_models import MCFG, data, small  # noqa: F401  (data is a fixture)
+from src.models.registry import make_model
+from src.data.dataset import Dataset
+from src.models.train import masked_hourly, run
+from tests.helpers import MCFG, small
 
 
 def correlated(n=4000, seed=0):
@@ -22,7 +23,7 @@ def test_iterative_fill_uses_correlated_features():
     X, y, names = correlated()
     holes = X.copy()
     holes[::2, 0] = np.nan
-    m = make_model("lr_iterative", {"C": [1.0], "imputation": "iterative"}).fit(
+    m = make_model("lr", {"C": [1.0], "imputation": "iterative"}).fit(
         holes, y, holes[:500], y[:500], None, names)
     filled = m._impute(holes[::2])[:, 0]
     assert np.abs(filled - X[::2, 0]).mean() < 0.1          # median would be off by ~0.8
@@ -40,7 +41,7 @@ def test_iterative_rows_cap_and_old_models_still_predict():
     assert np.isfinite(old.predict(X)).all()
 
 
-def test_masked_hourly_only_removes_measured_values_of_some_stays(data):  # noqa: F811
+def test_masked_hourly_only_removes_measured_values_of_some_stays(data):
     ds = Dataset(data)
     stays = ds.split.loc[ds.split.split == "train", "stay_id"]
     setting = {"frac_stays": 0.5, "fracs": [0.5]}
@@ -57,7 +58,7 @@ def test_masked_hourly_only_removes_measured_values_of_some_stays(data):  # noqa
     assert not (a["map"].notna() & clean["map"].reset_index(drop=True).isna()).any()
 
 
-def test_masked_and_iterative_variants_train_and_reload(data, tmp_path):  # noqa: F811
+def test_masked_and_iterative_variants_train_and_reload(data, tmp_path):
     ds = Dataset(data)
     m = small()
     m["models"]["lightgbm_masked"].update(n_estimators=50)

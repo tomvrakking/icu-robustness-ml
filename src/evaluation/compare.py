@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.evaluation.metrics import METRICS, _Ranked, bootstrap_weights
+from src.evaluation.metrics import METRICS, Ranked, bootstrap_weights
 
 KEY = ["stay_id", "pred_hour"]
 
@@ -25,7 +25,7 @@ def compare_predictions(base: pd.DataFrame, other: pd.DataFrame, n_bootstrap: in
     if not (d["y"] == d["y_other"]).all():
         raise ValueError("the two runs have different labels for the same rows")
     w = d["w"].to_numpy(float) if "w" in d else np.ones(len(d))
-    a, b = _Ranked(d["y"], d["p"]), _Ranked(d["y"], d["p_other"])
+    a, b = Ranked(d["y"], d["p"]), Ranked(d["y"], d["p_other"])
     pa, pb = a(w), b(w)
     out = {"rows": len(d), "rows_only_base": len(base) - len(d), "rows_only_other": len(other) - len(d),
            "patients": d["subject_id"].nunique()}

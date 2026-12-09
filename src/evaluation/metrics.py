@@ -9,7 +9,7 @@ import pandas as pd
 METRICS = ("auroc", "auprc", "brier")
 
 
-class _Ranked:
+class Ranked:
     """Sorts once so each bootstrap sample only needs cumulative sums."""
 
     def __init__(self, y, p):
@@ -35,7 +35,7 @@ class _Ranked:
 
 
 def point_metrics(y, p) -> dict:
-    return _Ranked(y, p)()
+    return Ranked(y, p)()
 
 
 def bootstrap_weights(patients, n_bootstrap: int, seed: int = 0):
@@ -49,7 +49,7 @@ def bootstrap_weights(patients, n_bootstrap: int, seed: int = 0):
 def evaluate(y, p, patients, n_bootstrap: int = 500, seed: int = 0, weight=None) -> dict:
     """Metrics with 95 % CI from a patient-level bootstrap.
     The CI is NaN if more than 5 % of the samples have no event."""
-    ranked = _Ranked(y, p)
+    ranked = Ranked(y, p)
     w = None if weight is None else np.asarray(weight, float)
     out = dict(ranked(w))
     boot = [ranked(c if w is None else c * w) for c in bootstrap_weights(patients, n_bootstrap, seed)]

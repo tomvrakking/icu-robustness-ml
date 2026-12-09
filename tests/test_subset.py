@@ -6,7 +6,7 @@ import pandas as pd
 
 from src.data import make_subset
 
-from .fake_mimic import write_fake_mimic
+from tests.fake_mimic import write_fake_mimic
 
 
 def _run(src, out, n, seed=0, monkeypatch=None):

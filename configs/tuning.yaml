@@ -34,6 +34,12 @@ ebm:
 
 recheck_rows: 600000      # the two best feature settings are compared again with tuned LightGBM
 
+grids:                    # any other model of configs/models.yaml (e.g. a plugin): every
+  fit_rows: 300000        # combination is tried; list values from simplest to most complex
+  models: {}
+    # example_model:        # the skeleton src/models/plugins/example_model.py: every
+    #   some_setting: [1, 3, 10]     # value is tried; uncomment with its models.yaml block
+
 quick:                    # smoke test (--quick): same steps, tiny budgets
   n_bootstrap: 20
   features: {window_hours: [12, 24], lab_hold_hours: [8], fit_rows: 20000, lr_C: [0.01]}
@@ -41,3 +47,4 @@ quick:                    # smoke test (--quick): same steps, tiny budgets
   lightgbm: {candidates: 4, rounds: [5000, 20000]}
   ebm: {fit_rows: 5000, grid: {interactions: [0], max_bins: [256]}}
   recheck_rows: 20000
+  grids: {fit_rows: 5000}

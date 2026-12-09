@@ -10,7 +10,7 @@ from src.data.extract import apply_cohort, build_hourly, load_stays
 from src.data.labels import build_labels
 from src.data.split import make_split
 
-from .fake_mimic import T0, h, write_fake_mimic
+from tests.fake_mimic import T0, h, write_fake_mimic
 
 
 def base_cfg() -> DataConfig:

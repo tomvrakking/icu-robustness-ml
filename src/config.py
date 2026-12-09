@@ -1,4 +1,4 @@
-"""Loads configs/data.yaml."""
+"""Loads configs/data.yaml, and the profiles of configs/profiles/ (docs/configuration.md)."""
 from __future__ import annotations
 
 import copy
@@ -11,6 +11,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_CONFIG = REPO_ROOT / "configs" / "data.yaml"
+DEFAULT_MODEL_CONFIG = REPO_ROOT / "configs" / "models.yaml"
+DEFAULT_TUNING_CONFIG = REPO_ROOT / "configs" / "tuning.yaml"
+PROFILE_DIR = REPO_ROOT / "configs" / "profiles"
 
 
 @dataclass
@@ -142,9 +145,61 @@ class DataConfig:
                                  "this would leak the label into the inputs")
 
 
-def load_data_config(path: Optional[Path] = None) -> DataConfig:
+def load_data_config(path: Optional[Path] = None, profile: Optional[str] = None) -> DataConfig:
     path = Path(path) if path else DEFAULT_DATA_CONFIG
-    return _load(str(path.resolve()))
+    cfg = _load(str(path.resolve()))
+    if not profile:
+        return cfg
+    cfg = DataConfig(with_profile(cfg.raw, profile, "data"), cfg.path)
+    cfg.check()
+    return cfg
+
+
+def deep_merge(a: dict, b: dict) -> dict:
+    """`a` with the values of `b` put in, nested dicts merged key by key (a is unchanged)."""
+    out = copy.deepcopy(a)
+    for k, v in b.items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) \
+            else copy.deepcopy(v)
+    return out
+
+
+def profiles() -> list:
+    return sorted(p.stem for p in PROFILE_DIR.glob("*.yaml"))
+
+
+def load_profile(profile: str) -> dict:
+    """A profile: a name in configs/profiles/ or a path to a yaml file with optional
+    `data`, `models` and `tuning` sections that override those config files."""
+    path = Path(profile) if str(profile).endswith((".yaml", ".yml")) else \
+        PROFILE_DIR / f"{profile}.yaml"
+    if not path.exists():
+        raise SystemExit(f"no profile {profile!r}; available: {', '.join(profiles())} "
+                         f"(or a path to a .yaml file)")
+    return yaml.safe_load(path.read_text()) or {}
+
+
+def load_model_config(path: Optional[Path] = None, profile: Optional[str] = None) -> dict:
+    """configs/models.yaml (or `path`) with the profile's `models` section applied."""
+    raw = yaml.safe_load(Path(path or DEFAULT_MODEL_CONFIG).read_text())
+    return with_profile(raw, profile, "models")
+
+
+def load_tuning_config(path: Optional[Path] = None, profile: Optional[str] = None,
+                       quick: bool = False) -> dict:
+    """configs/tuning.yaml (or `path`) with the profile's `tuning` section applied; its
+    `quick` section (tiny budgets for smoke tests) is applied only with quick=True."""
+    raw = with_profile(yaml.safe_load(Path(path or DEFAULT_TUNING_CONFIG).read_text()), profile,
+                       "tuning")
+    small = raw.pop("quick", None) or {}
+    return deep_merge(raw, small) if quick else raw
+
+
+def with_profile(base: dict, profile: Optional[str], section: str) -> dict:
+    """`base` (the content of a config file) with the profile's `section` applied."""
+    if not profile:
+        return base
+    return deep_merge(base, load_profile(profile).get(section) or {})
 
 
 @lru_cache(maxsize=None)

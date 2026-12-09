@@ -12,16 +12,16 @@ import matplotlib
 import matplotlib.ticker
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from sklearn.metrics import precision_recall_curve, roc_curve  # noqa: E402
 
-INK, INK2, MUTED = "#0b0b0b", "#52514e", "#8a8984"
-GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
-MODELS = {"lr": ("Logistic regression", "#2a78d6"), "lightgbm": ("LightGBM", "#eb6834"),
-          "ebm": ("EBM", "#1baf7a")}
+from src.models.registry import display_order  # noqa: E402
+from src.visualization.style import (INK, INK2, MUTED, SURFACE,  # noqa: E402
+                                     model_colour, model_label, model_legend, new_figure,
+                                     save_figure, style_axes)
+
 STEP_LABELS = {"all stays": "all ICU stays", "age": "aged 18 or over",
                "ICU stay longer than first prediction hour": "ICU stay longer than 4 h",
                "first ICU stay only": "first ICU stay only",
@@ -37,59 +37,17 @@ def task_label(task: str) -> str:
     return f"{EVENT_LABELS.get(name, name)} within {h[:-1]} h"
 
 
-def model_label(m: str) -> str:
-    return MODELS.get(m, (m, MUTED))[0]
-
-
-def model_colour(m: str) -> str:
-    return MODELS.get(m, (m, MUTED))[1]
-
-
-def _style(ax, title=None, grid_axis="y"):
-    ax.set_facecolor(SURFACE)
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color(AXIS)
-    ax.tick_params(colors=INK2, labelsize=8, length=0)
-    ax.grid(axis=grid_axis, color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)
-    if title:
-        ax.set_title(title, loc="left", fontsize=10, color=INK, fontweight="bold", pad=6)
-
-
-def _figure(nrows, ncols, size, **kw):
-    fig, axes = plt.subplots(nrows, ncols, figsize=size, squeeze=False, **kw)
-    fig.patch.set_facecolor(SURFACE)
-    return fig, axes
-
-
-def _save(fig, path: Path, title: str, note: str = None) -> Path:
-    fig.suptitle(title, x=0.01, ha="left", fontsize=12, color=INK, fontweight="bold")
-    if note:
-        fig.text(0.01, -0.01, note, ha="left", va="top", fontsize=7.5, color=INK2, wrap=True)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
-    plt.close(fig)
-    return path
-
-
-def _model_legend(models, extra=()):
-    h = [Line2D([], [], color=model_colour(m), marker="o", linestyle="-", linewidth=2,
-                markersize=6, label=model_label(m)) for m in models]
-    return h + list(extra)
-
-
 # cohort flow
 def cohort_flow(data: Path, out: Path) -> Path:
     steps = pd.read_csv(data / "cohort_steps.csv")
     stays = pd.read_parquet(data / "stays.parquet", columns=["stay_id", "subject_id"])
     labels = pd.read_parquet(data / "labels.parquet")
-    fig, axes = _figure(1, 1, (9, 0.55 * len(steps) + 1.2))
+    fig, axes = new_figure(1, 1, (9, 0.55 * len(steps) + 1.2))
     ax = axes[0, 0]
-    _style(ax, grid_axis="x")
+    style_axes(ax, grid_axis="x")
     y = np.arange(len(steps))[::-1]
     n = steps["stays"].to_numpy()
-    ax.barh(y, n, height=0.55, color=MODELS["lr"][1], edgecolor=SURFACE, linewidth=2)
+    ax.barh(y, n, height=0.55, color=model_colour("lr"), edgecolor=SURFACE, linewidth=2)
     for i, (yi, v) in enumerate(zip(y, n)):
         txt = f"{v:,}" + (f"   ({n[i - 1] - v:,} removed)" if i else "")
         ax.text(v + n.max() * 0.01, yi, txt, va="center", fontsize=8.5, color=INK2)
@@ -103,15 +61,15 @@ def cohort_flow(data: Path, out: Path) -> Path:
                          for c in labels.columns if c not in ("stay_id", "pred_hour"))
     note = (f"Final cohort: {len(stays):,} stays of {stays.subject_id.nunique():,} patients. "
             f"Hourly prediction times at risk — {per_task}.")
-    return _save(fig, out / "cohort_flow.png", "Cohort: ICU stays left after each rule", note)
+    return save_figure(fig, out / "cohort_flow.png", "Cohort: ICU stays left after each rule", note)
 
 
 # forests
 def _ordered(d: pd.DataFrame) -> pd.DataFrame:
-    """Sort by task, then by model in MODELS order."""
+    """Sort by task, then by model in the order of `display:` in configs/models.yaml."""
     tasks = {t: i for i, t in enumerate(dict.fromkeys(d["task"]))}
-    models = {x: i for i, x in enumerate(MODELS)}
-    key = d["task"].map(tasks) * 100 + d["model"].map(models).fillna(99)
+    models = {x: i for i, x in enumerate(display_order(set(d["model"])))}
+    key = d["task"].map(tasks) * 100 + d["model"].map(models)
     return d.assign(_k=key).sort_values("_k", kind="stable").drop(columns="_k").reset_index(drop=True)
 
 
@@ -153,14 +111,14 @@ def _task_headers(fig, ax, centres):
 def metrics_forest(results: Path, out: Path, split: str = "val") -> Path:
     m = pd.read_csv(results / "metrics.csv")
     m = m[m["split"] == split]
-    order = [x for x in MODELS if x in set(m["model"])] + sorted(set(m["model"]) - set(MODELS))
+    order = display_order(set(m["model"]))
     m = _ordered(m)
     weighted = "auroc_unweighted" in m
-    fig, axes = _figure(1, 3, (13, 0.42 * (len(m) + m.task.nunique()) + 1.6), sharey=True)
+    fig, axes = new_figure(1, 3, (13, 0.42 * (len(m) + m.task.nunique()) + 1.6), sharey=True)
     ref = (m.groupby("task")["event_rate_weighted" if "event_rate_weighted" in m else "event_rate"]
            .first().to_dict())
     for ax, metric in zip(axes[0], ["auroc", "auprc", "brier"]):
-        _style(ax, METRIC_LABELS[metric], grid_axis="x")
+        style_axes(ax, METRIC_LABELS[metric], grid_axis="x")
         centres = _forest(ax, m, metric, f"{metric}_lo", f"{metric}_hi",
                           hollow=f"{metric}_unweighted" if weighted else None,
                           ref=ref if metric == "auprc" else None)
@@ -170,10 +128,10 @@ def metrics_forest(results: Path, out: Path, split: str = "val") -> Path:
         extra = [Line2D([], [], marker="o", color=INK2, linestyle="none", label="each stay counts equally"),
                  Line2D([], [], marker="o", markerfacecolor=SURFACE, color=INK2, linestyle="none",
                         label="each hour counts equally (no CI)")] + extra
-    fig.legend(handles=_model_legend(order, extra), loc="upper left", bbox_to_anchor=(0.01, 0.975),
+    fig.legend(handles=model_legend(order, extra), loc="upper left", bbox_to_anchor=(0.01, 0.975),
                ncol=6, fontsize=8, frameon=False, labelcolor=INK2)
     fig.subplots_adjust(top=0.89, wspace=0.08)
-    return _save(fig, out / "metrics_forest.png",
+    return save_figure(fig, out / "metrics_forest.png",
                  f"Model performance on {SPLIT_LABELS[split]} patients (95 % CI, patient-level bootstrap)",
                  f"Run: {results.name}. Lines: 95 % CI. Weighting: {m['weighting'].iloc[0] if 'weighting' in m else 'none'}.")
 
@@ -187,16 +145,16 @@ def _predictions(results: Path, split: str):
 def roc_pr_curves(results: Path, out: Path, split: str = "val") -> Path:
     files = list(_predictions(results, split))
     tasks = list(dict.fromkeys(t for t, _, _ in files))
-    fig, axes = _figure(len(tasks), 2, (10, 3.6 * len(tasks)))
+    fig, axes = new_figure(len(tasks), 2, (10, 3.6 * len(tasks)))
     grid = np.linspace(0, 1, 501)
     for i, task in enumerate(tasks):
         ax_roc, ax_pr = axes[i]
-        _style(ax_roc, f"{task_label(task)} — ROC", grid_axis="both")
-        _style(ax_pr, f"{task_label(task)} — precision-recall", grid_axis="both")
+        style_axes(ax_roc, f"{task_label(task)} — ROC", grid_axis="both")
+        style_axes(ax_pr, f"{task_label(task)} — precision-recall", grid_axis="both")
         ax_roc.plot([0, 1], [0, 1], color=MUTED, linestyle=":", linewidth=1.2)
         rate = None
         models = [m for t, m, _ in files if t == task]
-        for m in [x for x in MODELS if x in models] + [x for x in models if x not in MODELS]:
+        for m in display_order(models):
             d = pd.read_parquet(results / task / m / f"predictions_{split}.parquet")
             w = d["w"].to_numpy() if "w" in d else None
             fpr, tpr, _ = roc_curve(d["y"], d["p"], sample_weight=w)
@@ -222,7 +180,7 @@ def roc_pr_curves(results: Path, out: Path, split: str = "val") -> Path:
         if i == 0:
             ax_roc.legend(loc="lower right", fontsize=8, frameon=False, labelcolor=INK2)
     fig.subplots_adjust(hspace=0.45, wspace=0.25, top=0.93)
-    return _save(fig, out / "roc_pr_curves.png", f"ROC and precision-recall curves ({SPLIT_LABELS[split]} patients)",
+    return save_figure(fig, out / "roc_pr_curves.png", f"ROC and precision-recall curves ({SPLIT_LABELS[split]} patients)",
                  f"Run: {results.name}. Rows weighted like the metrics (weighting: none = every hour counts once). AUROC/AUPRC values with CIs: metrics_forest.png.")
 
 
@@ -248,16 +206,16 @@ def calibration_bins(y, p, w=None, edges=CAL_EDGES, min_rows=CAL_MIN_ROWS) -> pd
 def calibration(results: Path, out: Path, split: str = "val") -> Path:
     files = list(_predictions(results, split))
     tasks = list(dict.fromkeys(t for t, _, _ in files))
-    fig, axes = _figure(2, len(tasks), (4.4 * len(tasks), 6.6),
+    fig, axes = new_figure(2, len(tasks), (4.4 * len(tasks), 6.6),
                         gridspec_kw={"height_ratios": [3, 1], "hspace": 0.12})
     lo_lim, hi_lim = 2e-4, 1.0
     for j, task in enumerate(tasks):
         ax, axh = axes[0, j], axes[1, j]
-        _style(ax, task_label(task), grid_axis="both")
-        _style(axh, grid_axis="y")
+        style_axes(ax, task_label(task), grid_axis="both")
+        style_axes(axh, grid_axis="y")
         ax.plot([lo_lim, hi_lim], [lo_lim, hi_lim], color=MUTED, linestyle=":", linewidth=1.2, zorder=1)
         models = [m for t, m, _ in files if t == task]
-        for m in [x for x in MODELS if x in models] + [x for x in models if x not in MODELS]:
+        for m in display_order(models):
             d = pd.read_parquet(results / task / m / f"predictions_{split}.parquet")
             w = d["w"].to_numpy() if "w" in d else None
             b = calibration_bins(d["y"], d["p"], w)
@@ -288,12 +246,12 @@ def calibration(results: Path, out: Path, split: str = "val") -> Path:
         axh.set_xlabel("predicted risk (log scale)", fontsize=8, color=INK2)
         if j == 0:
             axh.set_ylabel("number of\npredictions", fontsize=8, color=INK2)
-    fig.legend(handles=_model_legend([m for m in MODELS if m in {m for _, m, _ in files}],
+    fig.legend(handles=model_legend(display_order({m for _, m, _ in files}),
                                      [Line2D([], [], color=MUTED, linestyle=":", label="perfect calibration")]),
                loc="upper left", bbox_to_anchor=(0.01, 0.96), ncol=4, fontsize=8, frameon=False,
                labelcolor=INK2)
     fig.subplots_adjust(top=0.86)
-    return _save(fig, out / "calibration.png", f"Calibration ({SPLIT_LABELS[split]} patients)",
+    return save_figure(fig, out / "calibration.png", f"Calibration ({SPLIT_LABELS[split]} patients)",
                  f"Run: {results.name}. Log-log axes. Each dot: prediction times in one bin of predicted "
                  f"risk (bins with < {CAL_MIN_ROWS} rows or no event are not drawn); vertical lines: "
                  "95 % interval of the observed rate (rows treated as independent, so too narrow). "
@@ -307,17 +265,17 @@ def compare_forest(compare_csv: Path, out: Path) -> Path:
     base = compare_csv.stem.replace("compare_vs_", "").rsplit("_", 1)[0]
     split = d["split"].iloc[0] if "split" in d else "val"
     d = _ordered(d)
-    fig, axes = _figure(1, 3, (13, 0.42 * (len(d) + d.task.nunique()) + 1.8), sharey=True)
+    fig, axes = new_figure(1, 3, (13, 0.42 * (len(d) + d.task.nunique()) + 1.8), sharey=True)
     for ax, metric in zip(axes[0], ["auroc", "auprc", "brier"]):
         better = "> 0" if metric != "brier" else "< 0"
-        _style(ax, f"Δ {METRIC_LABELS[metric].split(' (')[0]}  ({better}: 2nd run better)", grid_axis="x")
+        style_axes(ax, f"Δ {METRIC_LABELS[metric].split(' (')[0]}  ({better}: 2nd run better)", grid_axis="x")
         centres = _forest(ax, d, f"{metric}_diff", f"{metric}_diff_lo", f"{metric}_diff_hi", zero=0)
         ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(5))
     _task_headers(fig, axes[0, 0], centres)
-    fig.legend(handles=_model_legend([m for m in MODELS if m in set(d["model"])]), loc="upper left",
+    fig.legend(handles=model_legend(display_order(set(d["model"]))), loc="upper left",
                bbox_to_anchor=(0.01, 0.97), ncol=3, fontsize=8, frameon=False, labelcolor=INK2)
     fig.subplots_adjust(top=0.87, wspace=0.08)
-    return _save(fig, out / f"compare_{other}_vs_{base}.png",
+    return save_figure(fig, out / f"compare_{other}_vs_{base}.png",
                  f"2nd run minus 1st run ({other} − {base}): paired difference on the same {SPLIT_LABELS.get(split, split)} patients",
                  "Lines: 95 % CI of the difference (same patient resamples for both runs). "
                  "A CI crossing 0 = no clear difference.")

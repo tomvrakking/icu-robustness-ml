@@ -4,34 +4,15 @@ import copy
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
-from src.config import load_data_config
 from src.evaluation.leakage_checks import future_blanked
 from src.evaluation.metrics import evaluate, point_metrics
 from src.features.summary import StaticEncoder, build_features, feature_names
-from src.models.train import DEFAULT_MODEL_CONFIG, Dataset, Featurizer, cap_rows, run
-
-MCFG = yaml.safe_load(DEFAULT_MODEL_CONFIG.read_text())
-S = {**MCFG["features"], "history_stats": ["mean", "min", "max", "count"]}
-
-
-def toy(n_stays=5, seed=0):
-    rng = np.random.default_rng(seed)
-    parts = []
-    for s in range(n_stays):
-        h = np.arange(-int(rng.integers(0, 30)), int(rng.integers(8, 70)))
-        x = rng.normal(80, 10, len(h))
-        x[rng.random(len(h)) < 0.6] = np.nan
-        parts.append(pd.DataFrame({"stay_id": s * 10 + 1, "hour": h, "hr": x, "never": np.nan}))
-    return pd.concat(parts, ignore_index=True)
-
-
-def keys_of(hourly, first=4):
-    last = hourly.groupby("stay_id").hour.max()
-    return pd.DataFrame([(s, t) for s, l in last.items() for t in range(first, l + 1)],
-                        columns=["stay_id", "pred_hour"])
+from src.data.dataset import Dataset, cap_rows
+from src.features.featurizer import Featurizer
+from src.models.train import run
+from tests.helpers import MCFG, S, keys_of, small, toy
 
 
 @pytest.mark.parametrize("window", [1, 5, 24])
@@ -107,56 +88,15 @@ def test_metrics_match_sklearn_and_bootstrap_resamples_patients():
 
 
 def test_bootstrap_weights_equal_repeating_patients():
-    from src.evaluation.metrics import _Ranked
+    from src.evaluation.metrics import Ranked
     rng = np.random.default_rng(1)
     y, p = (rng.random(40) < 0.4).astype(float), np.round(rng.random(40), 1)
     w = rng.integers(0, 4, 40)
-    a, b = _Ranked(y, p)(w), point_metrics(np.repeat(y, w), np.repeat(p, w))
+    a, b = Ranked(y, p)(w), point_metrics(np.repeat(y, w), np.repeat(p, w))
     assert all(a[k] == pytest.approx(b[k]) for k in a)
 
 
 # end to end
-def write_dataset(path, n=120, seed=0):
-    """Invented stays where a falling blood pressure raises the risk."""
-    rng = np.random.default_rng(seed)
-    cfg = load_data_config()
-    path.mkdir()
-    H, L, ST, SP = [], [], [], []
-    for s in range(n):
-        los = int(rng.integers(15, 50))
-        sick = rng.random() < 0.5
-        hours = np.arange(-3, los)
-        bp = 85 - (np.clip(hours, 0, None) if sick else 0) + rng.normal(0, 4, len(hours))
-        d = pd.DataFrame(np.nan, index=range(len(hours)), columns=cfg.dynamic_variables)
-        d.insert(0, "hour", hours)
-        d.insert(0, "stay_id", s)
-        d["map"] = np.where(rng.random(len(hours)) < 0.7, bp, np.nan)
-        H.append(d)
-        t = np.arange(4, los)
-        y = (sick & (t > 15) & (rng.random(len(t)) < 0.6)).astype(float)
-        L.append(pd.DataFrame({"stay_id": s, "pred_hour": t, **{c: y for c in cfg.label_columns}}))
-        ST.append({"stay_id": s, **{c: 1.0 for c in cfg.static_variables},
-                   "admission_type": "X", "admission_location": "Y", "first_careunit": "MICU"})
-        SP.append({"stay_id": s, "subject_id": s // 2,
-                   "split": ["train", "train", "train", "val", "test"][s // 2 % 5]})
-    for name, df in {"hourly": pd.concat(H), "labels": pd.concat(L), "static": pd.DataFrame(ST),
-                     "split": pd.DataFrame(SP)}.items():
-        df.to_parquet(path / f"{name}.parquet", index=False)
-    (path / "data_config.yaml").write_text(yaml.safe_dump(cfg.raw))
-    return path
-
-
-@pytest.fixture(scope="module")
-def data(tmp_path_factory):
-    return write_dataset(tmp_path_factory.mktemp("d") / "data")
-
-
-def small():
-    m = copy.deepcopy(MCFG)
-    m["models"]["lightgbm"].update(n_estimators=50)
-    m["models"]["ebm"].update(max_rounds=50, outer_bags=2, n_jobs=1)
-    m["evaluation"]["n_bootstrap"] = 20
-    return m
 
 
 def test_all_models_learn_and_save_a_reusable_bundle(data, tmp_path):
@@ -182,7 +122,7 @@ def test_default_run_never_scores_test_patients(data, tmp_path):
 def test_preprocessing_ignores_validation_and_test_patients(data):
     """Changing val/test patients' data leaves what is learned from training untouched."""
     ds = Dataset(data)
-    from src.models.summary_models import make_model
+    from src.models.registry import make_model
     feat = Featurizer(ds, MCFG["features"], 50)
     tr = ds.rows("vaso_4h", "train")
     other = ~ds.hourly["stay_id"].isin(tr["stay_id"])
@@ -225,7 +165,7 @@ def test_dataset_refuses_a_patient_in_two_splits(data, tmp_path):
 
 
 def test_stay_weights_give_every_stay_the_same_total():
-    from src.models.train import row_weights
+    from src.data.dataset import row_weights
     sid = pd.Series([1] * 90 + [2] * 10)
     w = row_weights(sid, "stay")
     assert w.mean() == pytest.approx(1)
@@ -252,3 +192,26 @@ def test_compare_runs_is_paired_and_zero_against_itself(data, tmp_path):
     assert res.loc[0, "auroc_diff_lo"] == 0 == res.loc[0, "auroc_diff_hi"]
     metrics = pd.read_csv(tmp_path / "a" / "metrics.csv")
     assert (metrics["weighting"] == "none").all() and "auroc_unweighted" not in metrics
+
+
+def test_tasks_with_too_few_event_patients_are_skipped_with_the_reason():
+    from src.models.train import skip_reason
+
+    def rows(event_patients, n=20):
+        return pd.DataFrame({"subject_id": np.arange(n), "y": np.isin(np.arange(n), range(event_patients)) * 1.0})
+    ok = rows(6)
+    assert skip_reason(ok, ok, ok, 5) is None
+    assert "2 training patients with an event (need 5)" in skip_reason(rows(2), ok, ok, 5)
+    assert "no event in the tuning rows" in skip_reason(ok, rows(0), ok, 5)
+    assert "no event in the validation rows" in skip_reason(ok, ok, rows(0), 5)
+
+
+def test_a_skipped_task_leaves_no_models_of_an_earlier_run(data, tmp_path):
+    from src.data.dataset import Dataset
+    from src.models.train import run
+    m = small()
+    (tmp_path / "mortality_24h" / "lr").mkdir(parents=True)
+    (tmp_path / "mortality_24h" / "lr" / "bundle.joblib").write_bytes(b"old")
+    m["training"]["min_event_patients"] = 10 ** 6  # every task is skipped
+    run(Dataset(data), m, tmp_path, ["lr"], ["mortality_24h"], False)
+    assert not (tmp_path / "mortality_24h").exists()

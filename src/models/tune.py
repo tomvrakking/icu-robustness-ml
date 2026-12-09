@@ -5,7 +5,8 @@
 The tuning patients are training patients kept out of fitting (tuning_patients in
 configs/models.yaml); validation and test are never read.
 1. features: history window x lab hold, scored with LR and a default LightGBM
-2. models, per task: LR over a C grid, LightGBM by successive halving, EBM over a small grid
+2. models, per task: LR over a C grid, LightGBM by successive halving, EBM over a small grid,
+   and every model listed under `grids` (e.g. a plugin model) over all its combinations
 3. the two best feature settings are compared again with the tuned LightGBM
 Each choice keeps the simplest setting whose log loss is within one patient-bootstrap
 standard error of the best. Writes summary tables (no patient rows) and best.yaml, a models
@@ -24,20 +25,16 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from src.config import REPO_ROOT
-from src.models.summary_models import MODELS, EBMModel, LightGBMModel, LogisticModel, make_model
-from src.models.train import (DEFAULT_MODEL_CONFIG, Dataset, Featurizer, fit_and_tuning_rows,
-                              tuning_patients)
+from src.config import (DEFAULT_MODEL_CONFIG, DEFAULT_TUNING_CONFIG, deep_merge,
+                        load_model_config, load_tuning_config)
+from src.models.registry import class_name, make_model
+from src.data.dataset import Dataset
+from src.features.featurizer import Featurizer
+from src.models.train import fit_and_tuning_rows, skip_reason, tuning_patients
 
-DEFAULT_TUNING_CONFIG = REPO_ROOT / "configs" / "tuning.yaml"
-FAMILY = {LogisticModel: "lr", LightGBMModel: "lightgbm", EBMModel: "ebm"}
+BUILT_IN = ("lr", "lightgbm", "ebm")  # searched by their own method; variants share it
 
 
-def merge(a: dict, b: dict) -> dict:
-    out = copy.deepcopy(a)
-    for k, v in b.items():
-        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
 
 
 def row_loss(y, p) -> np.ndarray:
@@ -106,12 +103,14 @@ class Rows:
     """Fit rows (random order, so prefixes are random subsets) and tuning rows of each task."""
 
     def __init__(self, ds: Dataset, mcfg: dict, tasks: list, n_max: int, seed: int):
-        m = merge(mcfg, {"training": {"max_train_rows": n_max}})
+        m = deep_merge(mcfg, {"training": {"max_train_rows": n_max}})
         self.ds, self.parts = ds, {}
         for task in tasks:
             tr, tune = fit_and_tuning_rows(ds, task, m, seed)
-            if tr["y"].nunique() < 2 or tune["y"].nunique() < 2:
-                print(f"{task}: skipped, training or tuning rows have no events")
+            why = skip_reason(tr, tune, ds.rows(task, "val"),
+                              mcfg["training"].get("min_event_patients", 5))
+            if why:  # the same rule as training: a task it skips is not tuned
+                print(f"{task}: SKIPPED, {why}", flush=True)
                 continue
             order = np.random.default_rng(seed).permutation(len(tr))
             self.parts[task] = (tr.iloc[order].reset_index(drop=True), tune)
@@ -188,11 +187,38 @@ def halving(task, X, y, Xt, yt, names, scorer, base, gc, seed, t0) -> tuple:
     return table, slow if s["chosen"] else {**best, "learning_rate": lr}
 
 
+def grid_search(name, task, X, y, pat, Xt, yt, names, scorer, mcfg, grid, seed, t0) -> tuple:
+    """Every combination of `grid` (values listed from simplest to most complex)."""
+    keys, t = list(grid), []
+    for idx in itertools.product(*(range(len(v)) for v in grid.values())):
+        g = {k: grid[k][i] for k, i in zip(keys, idx)}
+        m = fit(name, {**mcfg["models"][name], **g}, X, y, Xt, yt, names, seed, patients=pat)
+        t.append({"task": task, "rows": len(X), **g, "_simplicity": idx, **scorer(task, m.predict(Xt))})
+        log(f"{task} {name} {g}: skill {t[-1]['skill']:.4f}", t0)
+    i = choose(t, key=lambda c: c["_simplicity"])
+    for c in t:
+        c.pop("_simplicity")
+    return t, {k: t[i][k] for k in keys}
+
+
+def grids_of(mcfg: dict, tcfg: dict) -> dict:
+    grids = (tcfg.get("grids") or {}).get("models") or {}
+    for name in grids:
+        if name not in mcfg["models"]:
+            raise SystemExit(f"tuning grid for {name!r}, which is not in the models config")
+        if class_name(name, mcfg["models"][name]) in BUILT_IN:
+            raise SystemExit(f"{name!r} is searched by the {class_name(name, mcfg['models'][name])} "
+                             "search of tuning.yaml, not by a grid")
+    return grids
+
+
 def tune_models(ds, rows, scorer, feat, mcfg, tcfg, seed, t0) -> tuple:
     lc, gc, ec = tcfg["lr"], tcfg["lightgbm"], tcfg["ebm"]
-    n_max = max(lc["fit_rows"], gc["rounds"][-1], ec["fit_rows"], tcfg["recheck_rows"])
-    tables = {"lr": [], "lightgbm": [], "ebm": []}
-    per_task = {"lr": {}, "lightgbm": {}, "ebm": {}}
+    grids = grids_of(mcfg, tcfg)
+    n_max = max(lc["fit_rows"], gc["rounds"][-1], ec["fit_rows"], tcfg["recheck_rows"],
+                (tcfg.get("grids") or {}).get("fit_rows", 0))
+    tables = {n: [] for n in (*BUILT_IN, *grids)}
+    per_task = {n: {} for n in (*BUILT_IN, *grids)}
     kept = {}
     for task in rows.parts:
         X, y, pat, Xt, yt = rows.matrices(feat, task, n_max)
@@ -226,6 +252,11 @@ def tune_models(ds, rows, scorer, feat, mcfg, tcfg, seed, t0) -> tuple:
         i = choose(t, key=lambda c: tuple(c[k] for k in keys))
         per_task["ebm"][task] = {k: t[i][k] for k in keys}
         tables["ebm"] += t
+        for name, grid in grids.items():
+            n = min(tcfg["grids"]["fit_rows"], len(X))
+            t, per_task[name][task] = grid_search(name, task, X[:n], y[:n], pat[:n], Xt, yt,
+                                                  feat.names, scorer, mcfg, grid, seed, t0)
+            tables[name] += t
         kept[task] = X[:tcfg["recheck_rows"]].copy()
         del X
     return tables, per_task, kept
@@ -263,10 +294,12 @@ def recheck(ds, rows, scorer, mcfg, tcfg, ftable, pick, per_task, kept, seed, t0
 def best_config(mcfg: dict, features: dict, per_task: dict) -> dict:
     best = copy.deepcopy(mcfg)
     best["features"].update(features)
-    for name, s in best["models"].items():
-        fam = FAMILY.get(MODELS.get(name))
-        if fam and per_task.get(fam):
-            s["per_task"] = copy.deepcopy(per_task[fam])
+    for name in best["models"]:
+        s = best["models"][name] = best["models"][name] or {}  # empty block = defaults
+        # a grid of its own first, else the built-in search of its class (variants share it)
+        source = name if name not in BUILT_IN and per_task.get(name) else class_name(name, s)
+        if source in per_task and per_task[source]:
+            s["per_task"] = copy.deepcopy(per_task[source])
     best["tuned"] = {"by": "src.models.tune", "features": dict(features),
                      "note": "settings chosen on the tuning patients; variants use their family's"}
     return best
@@ -279,7 +312,8 @@ def tune(ds: Dataset, mcfg: dict, tcfg: dict, out: Path, tasks: list, seed: int 
     if not held:
         raise SystemExit("set training.tuning_patients: tuning on validation would bias the results")
     n_max = max(tcfg["features"]["fit_rows"], tcfg["lr"]["fit_rows"],
-                tcfg["lightgbm"]["rounds"][-1], tcfg["ebm"]["fit_rows"], tcfg["recheck_rows"])
+                tcfg["lightgbm"]["rounds"][-1], tcfg["ebm"]["fit_rows"], tcfg["recheck_rows"],
+                (tcfg.get("grids") or {}).get("fit_rows", 0))
     rows = Rows(ds, mcfg, tasks, n_max, seed)
     scorer = Scorer(held, tcfg["n_bootstrap"], seed)
     for task, (tr, tune_rows) in rows.parts.items():
@@ -321,13 +355,11 @@ def main(argv=None) -> None:
     p.add_argument("--tasks", nargs="+", default=None)
     p.add_argument("--quick", action="store_true", help="tiny budgets, for the smoke test")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
     a = p.parse_args(argv)
     ds = Dataset(a.data)
-    mcfg = yaml.safe_load(a.config.read_text())
-    tcfg = yaml.safe_load(a.tuning_config.read_text())
-    quick = tcfg.pop("quick", {})
-    if a.quick:
-        tcfg = merge(tcfg, quick)
+    mcfg = load_model_config(a.config, a.profile)
+    tcfg = load_tuning_config(a.tuning_config, a.profile, quick=a.quick)
     tune(ds, mcfg, tcfg, a.out, a.tasks or ds.cfg.label_columns, a.seed)
 
 

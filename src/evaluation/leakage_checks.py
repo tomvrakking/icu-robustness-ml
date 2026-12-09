@@ -18,8 +18,10 @@ import pandas as pd
 import yaml
 
 from src.evaluation.metrics import point_metrics
-from src.models.summary_models import make_model
-from src.models.train import DEFAULT_MODEL_CONFIG, Dataset, Featurizer, cap_rows
+from src.models.registry import make_model
+from src.config import DEFAULT_MODEL_CONFIG, load_model_config
+from src.data.dataset import Dataset, cap_rows
+from src.features.featurizer import Featurizer
 
 
 def future_blanked(ds: Dataset, feat: Featurizer, n_stays: int = 200, seed: int = 0) -> int:
@@ -89,8 +91,9 @@ def main() -> None:
     a = argparse.ArgumentParser()
     a.add_argument("--data", type=Path, required=True)
     a.add_argument("--config", type=Path, default=DEFAULT_MODEL_CONFIG)
+    a.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
     a = a.parse_args()
-    run_checks(a.data, yaml.safe_load(a.config.read_text()))
+    run_checks(a.data, load_model_config(a.config, a.profile))
 
 
 if __name__ == "__main__":

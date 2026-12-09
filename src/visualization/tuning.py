@@ -14,10 +14,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.evaluation.robustness import COLORS, LABELS, OTHER_COLORS
-from src.visualization.results import INK, INK2, MUTED, SURFACE, _figure, _save, _style
+from src.models.registry import display
+from src.visualization.style import (INK, INK2, MUTED, SURFACE, model_colour, model_label,
+                                     new_figure, save_figure, style_axes)
 
-LR, GBM, EBM = COLORS["lr"], COLORS["lightgbm"], COLORS["ebm"]
+LR, GBM, EBM = (display(m)[1] for m in ("lr", "lightgbm", "ebm"))
 NOTE = ("Skill = 1 - log loss / log loss of the event rate, on the tuning patients (training "
         "patients kept out of fitting). Filled: within one bootstrap SE of the best. Ring: chosen.")
 
@@ -37,7 +38,7 @@ def features(t: pd.DataFrame, out: Path) -> Path:
     win = sorted(t["window_hours"].unique())
     hold = sorted(t["lab_hold_hours"].unique())
     grid = t.pivot(index="window_hours", columns="lab_hold_hours", values="skill").loc[win, hold]
-    fig, axes = _figure(1, 1, (1.3 * len(hold) + 2.4, 1.0 * len(win) + 1.4))
+    fig, axes = new_figure(1, 1, (1.3 * len(hold) + 2.4, 1.0 * len(win) + 1.4))
     ax = axes[0, 0]
     im = ax.imshow(grid.to_numpy(), cmap="Blues", aspect="auto")
     lo, hi = np.nanmin(grid.to_numpy()), np.nanmax(grid.to_numpy())
@@ -57,18 +58,18 @@ def features(t: pd.DataFrame, out: Path) -> Path:
     cb = fig.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
     cb.ax.tick_params(labelsize=7, colors=INK2, length=0)
     cb.outline.set_visible(False)
-    return _save(fig, out / "tuning_features.png", "Feature settings (mean skill over tasks, LR and LightGBM)",
+    return save_figure(fig, out / "tuning_features.png", "Feature settings (mean skill over tasks, LR and LightGBM)",
                  "* chosen, ≈ within one bootstrap SE of the best. " + NOTE.split(". Filled")[0] + ".")
 
 
 def by_task(t: pd.DataFrame, out: Path, name: str, title: str, draw, width: float = 3.6) -> Path:
     tasks = list(dict.fromkeys(t["task"]))
-    fig, axes = _figure(1, len(tasks), (width * len(tasks), 3.0), sharey=False)
+    fig, axes = new_figure(1, len(tasks), (width * len(tasks), 3.0), sharey=False)
     for ax, task in zip(axes[0], tasks):
-        _style(ax, task)
+        style_axes(ax, task)
         draw(ax, t[t["task"] == task].reset_index(drop=True))
     fig.tight_layout(rect=(0, 0, 1, 0.9))
-    return _save(fig, out / name, title, NOTE)
+    return save_figure(fig, out / name, title, NOTE)
 
 
 def draw_lr(ax, d):
@@ -110,9 +111,9 @@ def draw_lightgbm(ax, d):
 
 def ebm(t: pd.DataFrame, out: Path) -> Path:
     tasks = list(dict.fromkeys(t["task"]))
-    fig, axes = _figure(1, len(tasks), (3.8 * len(tasks), 0.45 * t.groupby("task").size().max() + 1.6))
+    fig, axes = new_figure(1, len(tasks), (3.8 * len(tasks), 0.45 * t.groupby("task").size().max() + 1.6))
     for ax, task in zip(axes[0], tasks):
-        _style(ax, task, grid_axis="x")
+        style_axes(ax, task, grid_axis="x")
         d = t[t["task"] == task].reset_index(drop=True)
         keys = [c for c in ("interactions", "max_bins", "learning_rate") if c in d]
         y = np.arange(len(d))
@@ -126,15 +127,11 @@ def ebm(t: pd.DataFrame, out: Path) -> Path:
         ax.set_xlabel("skill", fontsize=8, color=INK2)
         ax.margins(x=0.15, y=0.3)
     fig.tight_layout(rect=(0, 0, 1, 0.88))
-    return _save(fig, out / "tuning_ebm.png", "EBM settings", NOTE)
+    return save_figure(fig, out / "tuning_ebm.png", "EBM settings", NOTE)
 
 
 def learning_curves(c: pd.DataFrame, out: Path) -> list:
     paths = []
-    others: dict = {}
-
-    def colour(m):
-        return COLORS.get(m) or others.setdefault(m, OTHER_COLORS[min(len(others), len(OTHER_COLORS) - 1)])
 
     for kind, xlabel, name, title in (
             ("trees", "trees", "learning_curves_lightgbm.png", "LightGBM: tuning log loss as trees are added"),
@@ -144,13 +141,13 @@ def learning_curves(c: pd.DataFrame, out: Path) -> list:
         if d.empty:
             continue
         tasks = list(dict.fromkeys(d["task"]))
-        fig, axes = _figure(1, len(tasks), (3.8 * len(tasks), 3.0))
+        fig, axes = new_figure(1, len(tasks), (3.8 * len(tasks), 3.0))
         for ax, task in zip(axes[0], tasks):
-            _style(ax, task)
+            style_axes(ax, task)
             for m, g in d[d["task"] == task].groupby("model", sort=False):
                 g = g.sort_values("x")
-                ax.plot(g["x"], g["tuning_log_loss"], color=colour(m), lw=2,
-                        marker="o" if kind == "C" else None, ms=4, label=LABELS.get(m, m))
+                ax.plot(g["x"], g["tuning_log_loss"], color=model_colour(m), lw=2,
+                        marker="o" if kind == "C" else None, ms=4, label=model_label(m, short=False))
                 best = g.loc[g["tuning_log_loss"].idxmin()]
                 ax.scatter([best["x"]], [best["tuning_log_loss"]], s=60, facecolor="none",
                            edgecolor=INK, linewidth=1.2, zorder=5)
@@ -162,7 +159,7 @@ def learning_curves(c: pd.DataFrame, out: Path) -> list:
         fig.tight_layout(rect=(0, 0, 1, 0.8))
         fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.01, 0.9),
                    ncol=min(3, len(labels)), frameon=False, fontsize=8, labelcolor=INK)
-        paths.append(_save(fig, out / name, title, "Ring: lowest tuning log loss (the trees kept by "
+        paths.append(save_figure(fig, out / name, title, "Ring: lowest tuning log loss (the trees kept by "
                            "early stopping)." if kind == "trees" else "Ring: lowest tuning log loss "
                            "(the C kept)."))
     return paths

@@ -5,10 +5,12 @@ import pytest
 
 from src.evaluation import robustness
 from src.models.imputation import fill_values
-from src.models.summary_models import make_model
-from src.models.train import Dataset, Featurizer, run
+from src.models.registry import make_model
+from src.data.dataset import Dataset
+from src.features.featurizer import Featurizer
+from src.models.train import run
 
-from .test_models import MCFG, small, write_dataset
+from tests.helpers import MCFG, small, write_dataset
 
 
 @pytest.fixture(scope="module")
@@ -98,3 +100,23 @@ def test_imputation_variants(trained):
     assert np.isfinite(lgb.predict(X)).all() and not np.isnan(lgb.fill).any()
     with pytest.raises(ValueError):
         make_model("lr", {"imputation": "mean"})
+
+def test_empty_panel_says_why(tmp_path):
+    import pandas as pd
+    from src.evaluation import robustness as R
+    from src.visualization.robustness import plot_robustness
+    base = {"experiment": "monitor_gap", "task": "vaso_4h", "model": "lr", "n_rows": 10, "n_draws": 1,
+            "auroc_delta_lo": 0.0, "auroc_delta_hi": 0.0}
+    res = pd.DataFrame([{**base, "level": 0, "rows": "all", "n_events": 2, "auroc_delta": 0.0},
+                        {**base, "level": 1, "rows": "affected", "n_events": 0, "auroc_delta": None,
+                         "auroc_delta_lo": None, "auroc_delta_hi": None}])
+    import matplotlib.axes
+    texts = []
+    orig = matplotlib.axes.Axes.text
+    matplotlib.axes.Axes.text = lambda self, *a, **k: texts.append(a[2]) or orig(self, *a, **k)
+    try:
+        plot_robustness(res, "auroc", {"monitor_gap": R.EXPERIMENTS["monitor_gap"]},
+                        tmp_path / "f.png")
+    finally:
+        matplotlib.axes.Axes.text = orig
+    assert "no event among the affected predictions" in texts

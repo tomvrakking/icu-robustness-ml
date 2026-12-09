@@ -1,4 +1,7 @@
-"""Logistic regression, LightGBM and EBM with the same fit / predict interface."""
+"""Logistic regression, LightGBM and EBM, the built-in models (contract: registry.Model).
+
+New models go in src/models/plugins/ (docs/adding-a-model.md); these stay here because the
+saved bundles refer to this module."""
 from __future__ import annotations
 
 import contextlib
@@ -10,6 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
 
 from src.models.imputation import fill_values
+from src.models.registry import Model, register
 
 
 def n_cpus() -> int:
@@ -34,7 +38,8 @@ def _one_blas_thread():
         return contextlib.nullcontext()
 
 
-class LogisticModel:
+@register("lr")
+class LogisticModel(Model):
     """Imputation, missing flags, standardisation, then L2 logistic regression.
 
     imputation: median_flags (default) = training median + a 0/1 "missing" column per
@@ -155,8 +160,12 @@ class LogisticModel:
         Z = self._prepare(X)
         return {C: m.predict_proba(Z)[:, 1] for C, m in self.candidates.items()}
 
+    def learning_curve(self) -> list:
+        return [("C", C, l) for C, l in self.tuning_loss.items()]
 
-class LightGBMModel:
+
+@register("lightgbm")
+class LightGBMModel(Model):
     """imputation: none (default) = NaN is handled by LightGBM itself; median = NaN replaced
     by the training median first (to compare with the native handling)."""
 
@@ -193,8 +202,14 @@ class LightGBMModel:
     def predict(self, X):
         return self.model.predict_proba(self._fill(X))[:, 1]
 
+    def learning_curve(self) -> list:
+        ev = getattr(self.model, "evals_result_", None) or {}
+        losses = next(iter(ev.values()), {}).get("binary_logloss", [])
+        return [("trees", i + 1, l) for i, l in enumerate(losses)]
 
-class EBMModel:
+
+@register("ebm")
+class EBMModel(Model):
     def __init__(self, max_train_rows=None, outer_bags=4, validation_size=0.15, seed=0, **params):
         self.max_train_rows, self.outer_bags = max_train_rows, outer_bags
         self.validation_size, self.seed, self.params = validation_size, seed, params
@@ -237,18 +252,3 @@ class EBMModel:
     def predict(self, X):
         return self.model.predict_proba(X[:, self.used])[:, 1]
 
-
-MODELS = {"lr": LogisticModel, "lightgbm": LightGBMModel, "ebm": EBMModel,
-          # imputation variants (settings in configs/models.yaml), compared in
-          # src.evaluation.robustness; not trained by default
-          "lr_median": LogisticModel, "lr_normal": LogisticModel, "lightgbm_median": LightGBMModel,
-          "lr_iterative": LogisticModel, "lr_masked": LogisticModel,
-          "lightgbm_masked": LightGBMModel}
-
-# settings used by the training loop, not by the model itself
-TRAINING_SETTINGS = ("mask_missing",)
-
-
-def make_model(name: str, settings: dict, seed: int = 0):
-    settings = {k: v for k, v in settings.items() if k not in TRAINING_SETTINGS}
-    return MODELS[name](seed=seed, **settings)
