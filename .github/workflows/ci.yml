@@ -9,14 +9,16 @@ on:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - python: "3.11"   # exact versions of the reported results
+            os: ubuntu-latest
             install: pip install -r requirements-lock.txt && pip install -e . --no-deps
           - python: "3.9"    # oldest supported, newest versions allowed by pyproject.toml
+            os: ubuntu-24.04  # setup-python has no 3.9 for Ubuntu 26.04
             install: pip install -r requirements.txt
     env:
       MPLBACKEND: Agg

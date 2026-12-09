@@ -20,9 +20,10 @@ class SmallTree(Model):
         self.max_depth, self.min_samples_leaf, self.seed = max_depth, min_samples_leaf, seed
 
     def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
-        from sklearn.ensemble import HistGradientBoostingClassifier  # accepts NaN
-        self.model = HistGradientBoostingClassifier(
-            max_depth=self.max_depth, min_samples_leaf=self.min_samples_leaf, max_iter=20,
+        # a tree accepts NaN; HistGradientBoosting fails on all-NaN columns in scikit-learn 1.9
+        from sklearn.tree import DecisionTreeClassifier
+        self.model = DecisionTreeClassifier(
+            max_depth=self.max_depth, min_samples_leaf=self.min_samples_leaf,
             random_state=self.seed).fit(X, y, sample_weight=w)
         self.info = {}
         return self
