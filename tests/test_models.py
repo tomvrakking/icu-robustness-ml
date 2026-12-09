@@ -214,3 +214,18 @@ def test_a_skipped_task_leaves_no_models_of_an_earlier_run(data, tmp_path):
     m["training"]["min_event_patients"] = 10 ** 6  # every task is skipped
     run(Dataset(data), m, tmp_path, ["lr"], ["mortality_24h"], False)
     assert not (tmp_path / "mortality_24h").exists()
+
+
+def test_lightgbm_uses_its_current_early_stopping_arguments():
+    # eval_set is deprecated since LightGBM 4.7 (eval_X / eval_y); it would stop working
+    import warnings
+
+    from src.models.registry import make_model
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(600, 4)).astype(np.float32)
+    y = (X[:, 0] + rng.normal(0, 0.5, 600) > 0).astype(float)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # any deprecation fails the test
+        m = make_model("lightgbm", {"n_estimators": 50}).fit(
+            X[:400], y[:400], X[400:], y[400:], None, list("abcd"), w=np.ones(400), w_val=np.ones(200))
+    assert m.info["trees"] >= 1 and m.learning_curve()

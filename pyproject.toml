@@ -7,8 +7,8 @@ name = "icu-robustness-ml"
 version = "0.1.0"
 description = "Benchmarking time-series models for robust ICU event prediction (MIMIC-IV)"
 readme = "README.md"
-requires-python = ">=3.9"
-# ranges tested: Python 3.9 (numpy 1.26, pandas 2.2) and 3.11 (requirements-lock.txt)
+requires-python = ">=3.10"   # LightGBM 4.7 needs it
+# ranges tested: Python 3.10 (newest versions allowed here) and 3.11 (requirements-lock.txt)
 dependencies = [
     "numpy>=1.26,<3",
     "pandas>=2.2,<4",
@@ -16,7 +16,7 @@ dependencies = [
     "pyyaml>=6,<7",
     "matplotlib>=3.8,<4",
     "scikit-learn>=1.3,<2",
-    "lightgbm>=4.6,<5",
+    "lightgbm>=4.7,<5",        # eval_X / eval_y for early stopping
     "interpret-core==0.7.2",   # EBM; newer versions need scikit-learn >= 1.6
     "joblib>=1.2",
     "threadpoolctl>=3.1",      # keeps the iterative imputer on one BLAS thread

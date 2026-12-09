@@ -16,7 +16,7 @@ So far there are three models: logistic regression, LightGBM and EBM (an explain
 
 ## Try it in 5 minutes on the open MIMIC-IV demo
 
-The [MIMIC-IV demo](https://physionet.org/content/mimic-iv-demo/2.2/) has 100 patients and is open access, so you don't need credentialed access. You need Python 3.9 or newer.
+The [MIMIC-IV demo](https://physionet.org/content/mimic-iv-demo/2.2/) has 100 patients and is open access, so you don't need credentialed access. You need Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/tomvrakking/icu-robustness-ml.git && cd icu-robustness-ml

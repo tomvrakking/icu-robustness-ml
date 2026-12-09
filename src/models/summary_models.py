@@ -192,7 +192,7 @@ class LightGBMModel(Model):
             X, X_val = self._fill(X), self._fill(X_val)
         self.model = lgb.LGBMClassifier(objective="binary", random_state=self.seed, verbose=-1,
                                         **{"n_jobs": n_cpus(), **self.params})
-        self.model.fit(X, y, sample_weight=w, eval_set=[(X_val, y_val)],
+        self.model.fit(X, y, sample_weight=w, eval_X=(X_val,), eval_y=(y_val,),
                        eval_sample_weight=None if w_val is None else [w_val],
                        eval_metric="binary_logloss",
                        callbacks=[lgb.early_stopping(self.early, verbose=False)])
