@@ -138,7 +138,10 @@ class LogisticModel(Model):
         return self._impute(sub)
 
     def _zero_empty(self, x):
-        x = x.copy()
+        """Input of the imputer: never-observed columns set to 0, in float64. In float32 its
+        regressions diverge on real features (mixed scales, near-copies of a variable): on the
+        MIMIC-IV demo the imputed values reached 1e20 in two rounds, then NaN."""
+        x = x.astype(np.float64)
         x[:, self.empty] = np.nan_to_num(x[:, self.empty])
         return x
 
