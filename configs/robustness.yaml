@@ -3,11 +3,25 @@
 #
 # Each experiment draws one curve: `corruption` (a name registered in src/corruption) is applied
 # with `param` set to each of `levels` (the first level, 0, is the clean reference) plus the
-# fixed arguments in `extra`. `variables: measured` restricts it to measured values (the yes/no
-# flags are left alone); sizes in SD units get the training std of each variable automatically.
+# fixed arguments in `extra`. Optional keys:
+#   variables     which variables to corrupt: `measured` (measured values, yes/no flags left
+#                 alone), `manual_and_labs` (the measured values among manual entries and
+#                 labs), or a list of variables. Without it, the corruption's own default.
+#   check_share   true when `frac` is the share of values hit (checked in the sanity checks)
+#   filterable    true when the corruption changes values: with --filter the models are also
+#                 scored after a plausibility filter (values outside the configured ranges
+#                 set to missing)
+# Sizes in SD units get the training std of each variable automatically (`scales`), and the
+# clock hour of ICU admission (`clock`) is passed to corruptions that take it.
 # Add one: docs/adding-a-corruption.md.
 
-run: [random_missing, monitor_gap, spike_size, spike_frac]   # what runs without --experiments
+# Groups can be used in `run:` and in --experiments; `all` is every experiment.
+groups:
+  basic: [random_missing, monitor_gap, spike_size, spike_frac]
+  clinical: [probe_off, art_flush, bp_offset, interference, lab_gap, lab_delay, night_sparse,
+             entry_error, unit_error]
+
+run: [basic]   # what runs without --experiments
 
 experiments:
   random_missing:
@@ -15,6 +29,7 @@ experiments:
     param: frac
     levels: [0, 0.25, 0.5, 0.75]
     variables: measured
+    check_share: true
     title: Random missing (fraction removed)
   monitor_gap:
     corruption: block_missing
@@ -27,6 +42,8 @@ experiments:
     levels: [0, 3, 5, 10]
     extra: {frac: 0.05}
     variables: measured
+    check_share: true
+    filterable: true
     title: Spikes in 5 % of values (SDs)
   spike_frac:
     corruption: spikes
@@ -34,10 +51,76 @@ experiments:
     levels: [0, 0.05, 0.2, 0.5]
     extra: {magnitude: 5}
     variables: measured
+    check_share: true
+    filterable: true
     title: Spikes of 5 SD (fraction of values)
+
+  # clinical: what goes wrong on a ward (src/corruption/corruptions.py)
+  probe_off:              # SpO2 probe off: SpO2 reads the bottom of its range
+    corruption: sensor_detach
+    param: hours
+    levels: [0, 1, 3, 6]
+    extra: {mode: floor}
+    variables: [spo2]
+    filterable: true
+    title: SpO2 probe off (hours)
+  art_flush:              # arterial line flushed: very high pressures for 1 h
+    corruption: arterial_artifact
+    param: frac_stays
+    levels: [0, 0.25, 0.5, 1.0]
+    extra: {kind: flush, hours: 1}
+    filterable: true
+    title: Arterial line flush, 1 h (share of stays)
+  bp_offset:              # transducer at the wrong height: pressures off for 6 h
+    corruption: arterial_artifact
+    param: offset
+    levels: [0, 10, 20, 30]
+    extra: {kind: offset, hours: 6}
+    filterable: true
+    title: Transducer offset, 6 h (mmHg)
+  interference:           # electrical interference on all monitor signals for 1 h
+    corruption: electrical_interference
+    param: magnitude
+    levels: [0, 3, 5, 10]
+    extra: {hours: 1}
+    filterable: true
+    title: Electrical interference, 1 h (SDs)
+  lab_gap:                # no lab results for a block of hours
+    corruption: lab_gap
+    param: hours
+    levels: [0, 12, 24, 48]
+    title: No lab results (hours)
+  lab_delay:              # every lab result arrives late
+    corruption: delayed_labs
+    param: hours
+    levels: [0, 2, 4, 8]
+    extra: {frac: 1.0}
+    title: Lab results arrive late (hours)
+  night_sparse:           # fewer measurements between 0 and 6 o'clock (needs stays.parquet)
+    corruption: night_missing
+    param: frac
+    levels: [0, 0.25, 0.5, 0.75]
+    variables: measured
+    title: Fewer measurements 0-6 h (fraction)
+  entry_error:            # decimal point misplaced (x10 or /10) in manual entries and labs
+    corruption: entry_error
+    param: frac
+    levels: [0, 0.01, 0.05, 0.1]
+    extra: {kind: decimal}
+    variables: manual_and_labs
+    filterable: true
+    title: Decimal point errors (fraction)
+  unit_error:             # whole stays with temperature in F instead of C
+    corruption: unit_error
+    param: frac_stays
+    levels: [0, 0.1, 0.25, 0.5]
+    extra: {variable: temperature}
+    filterable: true
+    title: Temperature in F (share of stays)
+
   # Example of an extra corruption: the empty skeleton src/corruption/plugins/
   # example_corruption.py. Copy both, rename, fill in the function, uncomment, then:
-  # --experiments <your name> (or add it to `run:`).
+  # --experiments <your name> (or add it to `run:` or a group).
   # example_corruption:
   #   corruption: example_corruption
   #   param: frac                 # the argument that changes along the curve

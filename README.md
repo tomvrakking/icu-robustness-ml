@@ -8,7 +8,7 @@ On MIMIC-IV, the pipeline makes a prediction every hour of each ICU stay, using 
 
 The project has four parts:
 1. **A leakage-safe pipeline.** It builds an hourly table per stay, splits by patient, and runs leakage checks.
-2. **A framework for simulating missing and corrupted measurements.** The simulation is controlled and reproducible. It covers values removed at random, monitor gaps, spikes, and more.
+2. **A framework for simulating missing and corrupted measurements.** The simulation is controlled and reproducible. It covers basic corruptions (values removed at random, monitor gaps, spikes) and clinical scenarios (SpO2 probe off, arterial line flush and offset, electrical interference, missing or late labs, fewer measurements at night, decimal and unit errors). An optional plausibility filter at test time shows how much simple cleaning recovers.
 3. **A comparison of models** on discrimination (AUROC, AUPRC) and on calibration (Brier score, reliability curves).
 4. **Robustness.** It measures the drop in performance when the corruptions are applied to held-out patients at increasing strength. Nothing is retrained for this test.
 

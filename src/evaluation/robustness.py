@@ -2,7 +2,7 @@
 
     python -m src.evaluation.robustness --data data/processed/full --results data/results/full
         [--results data/results/full_imputation] [--split val] [--seeds 1] [--bootstrap 200]
-        [--experiments random_missing monitor_gap spike_size spike_frac]
+        [--experiments basic | clinical | all | <names>] [--filter]
         [--config configs/robustness.yaml]
         [--spike-fracs 0.05 0.2 0.5] [--max-patients 3000] [--tag NAME]
 
@@ -11,13 +11,29 @@ own featurizer. Only the patients of --split (val by default; test only for fina
 are corrupted; features are rebuilt from the corrupted hourly table and the same models are
 scored again. Nothing is retrained.
 
+basic (default):
   random_missing  fraction of observed measurements removed            0, 0.25, 0.5, 0.75
   monitor_gap     hours of monitor vitals lost (one gap per stay)      0, 1, 3, 6, 12
   spike_size      5 % of values shifted by +/- k training-set SDs      0, 3, 5, 10
   spike_frac      a fraction of values shifted by +/- 5 SDs            0, 0.05, 0.2, 0.5
+clinical (what goes wrong on a ward; see corruptions.py):
+  probe_off       SpO2 probe off: SpO2 reads the bottom of its range   hours 0, 1, 3, 6
+  art_flush       arterial line flushed: very high pressures for 1 h   share of stays 0, .25, .5, 1
+  bp_offset       transducer at the wrong height: pressures off by     mmHg 0, 10, 20, 30 (6 h)
+  interference    electrical interference on all monitor signals, 1 h  SDs 0, 3, 5, 10
+  lab_gap         no lab results for a block of hours                  hours 0, 12, 24, 48
+  lab_delay       every lab result arrives late                        hours 0, 2, 4, 8
+  night_sparse    fewer measurements between 0 and 6 o'clock           fraction 0, .25, .5, .75
+  entry_error     decimal point misplaced (x10 or /10) in manual        fraction 0, .01, .05, .1
+                  entries and labs
+  unit_error      whole stays with temperature in F instead of C       share of stays 0, .1, .25, .5
 
-Experiments live in configs/robustness.yaml; a new corruption plugs in there
+Experiments and groups live in configs/robustness.yaml; a new corruption plugs in there
 (docs/adding-a-corruption.md).
+
+--filter adds, for every experiment marked `filterable`, the same models after a plausibility
+filter at test time (values outside the configured ranges set to missing), shown as dashed
+lines and as "<model>+filter" in the tables.
 
 Only measured values are corrupted (yes/no flags such as gcs_verbal_unscorable and the
 optional treatment inputs are left alone; flags built from readings follow them, see
@@ -28,7 +44,8 @@ the point is the mean change and the interval pools the bootstrap replicates of 
 
 Sanity checks, printed and saved: level 0 must change nothing; the share of values hit must
 match the request; clean scores must equal the ones in metrics.csv (models load correctly).
-A histogram of one variable before/after the spikes is saved. Aggregate outputs only.
+A histogram of one variable before/after the spikes is saved, and a summary table (change
+in AUPRC at the strongest level, mean of the tasks). Aggregate outputs only.
 """
 from __future__ import annotations
 
@@ -44,13 +61,18 @@ import pandas as pd
 import yaml
 
 from src.config import REPO_ROOT
-from src.corruption.corruptions import CORRUPTIONS, apply, fit_scales
+from src.corruption.corruptions import (CORRUPTIONS, FILTERED, apply, fit_scales,
+                                        plausibility_filter)
 from src.evaluation.metrics import Ranked, bootstrap_weights
 from src.data.dataset import Dataset
-from src.visualization.robustness import plot_histograms, plot_robustness
+from src.visualization.robustness import plot_histograms, plot_pages
 
 METRICS = ("auroc", "auprc")
 DEFAULT_ROBUSTNESS_CONFIG = REPO_ROOT / "configs" / "robustness.yaml"
+
+
+VARIABLE_SETS = ("measured", "manual_and_labs")  # named values of `variables:`
+CONTEXT = ("scales", "clock")  # passed to every corruption whose function takes them
 
 
 def load_experiments(path: Path = DEFAULT_ROBUSTNESS_CONFIG) -> dict:
@@ -62,27 +84,83 @@ def load_experiments(path: Path = DEFAULT_ROBUSTNESS_CONFIG) -> dict:
         if spec["corruption"] not in CORRUPTIONS:
             raise ValueError(f"experiment {name!r}: no corruption {spec['corruption']!r}; "
                              f"registered: {', '.join(sorted(CORRUPTIONS))}")
-        if spec.get("variables", "measured") != "measured":
-            raise ValueError(f"experiment {name!r}: `variables` can only be `measured`")
+        v = spec.get("variables")
+        if not (v is None or isinstance(v, list) or v in VARIABLE_SETS):
+            raise ValueError(f"experiment {name!r}: `variables` must be one of "
+                             f"{', '.join(VARIABLE_SETS)} or a list of variables")
     return exps
 
 
+def load_groups(path: Path = DEFAULT_ROBUSTNESS_CONFIG) -> dict:
+    """Named groups of experiments, plus `all` (every experiment, in file order)."""
+    d = yaml.safe_load(Path(path).read_text())
+    groups = {k: list(v) for k, v in (d.get("groups") or {}).items()}
+    for g, names in groups.items():
+        unknown = [n for n in names if n not in d["experiments"]]
+        if unknown:
+            raise ValueError(f"group {g!r}: unknown experiments {unknown}")
+    groups["all"] = list(d["experiments"])
+    return groups
+
+
+def resolve_experiments(names: list, experiments: dict = None, groups: dict = None) -> list:
+    """Experiment and group names -> experiment names, in order, without repeats."""
+    experiments = EXPERIMENTS if experiments is None else experiments
+    groups = GROUPS if groups is None else groups
+    out = []
+    for n in names:
+        for e in groups.get(n, [n]):
+            if e not in experiments:
+                raise SystemExit(f"unknown experiment {e}; choose from {list(experiments)} "
+                                 f"or the groups {list(groups)}")
+            if e not in out:
+                out.append(e)
+    return out
+
+
 def default_experiments(path: Path = DEFAULT_ROBUSTNESS_CONFIG) -> list:
-    return list(yaml.safe_load(Path(path).read_text())["run"])
+    return resolve_experiments(yaml.safe_load(Path(path).read_text())["run"],
+                               load_experiments(path), load_groups(path))
 
 
-def corruption_kwargs(spec: dict, level, values: list, scales: dict) -> dict:
-    """Arguments of one corruption call: the level, the fixed extras, the measured variables
-    if the experiment asks for them, and the training scales if the function takes them."""
+def variable_sets(cfg, columns) -> dict:
+    """The named variable sets of `variables:`, restricted to the table's columns."""
+    values = value_variables(cfg, columns)
+    manual_labs = set(cfg.resolve(["manual_entries"])) | set(cfg.labs)
+    return {"measured": values, "manual_and_labs": [v for v in values if v in manual_labs]}
+
+
+def takes(corruption: str) -> set:
+    """The context arguments (scales, clock) the corruption's function accepts."""
+    params = inspect.signature(CORRUPTIONS[corruption]).parameters
+    return {c for c in CONTEXT if c in params}
+
+
+def corruption_kwargs(spec: dict, level, sets: dict, context: dict) -> dict:
+    """Arguments of one corruption call: the level, the fixed extras, the variables the
+    experiment asks for, and the context (training scales, admission clock) the function
+    takes."""
     kw = {spec["param"]: level, **spec["extra"]}
-    if spec.get("variables") == "measured":
-        kw["variables"] = values
-    if "scales" in inspect.signature(CORRUPTIONS[spec["corruption"]]).parameters:
-        kw["scales"] = scales
+    v = spec.get("variables")
+    if v is not None:
+        kw["variables"] = sets[v] if isinstance(v, str) else list(v)
+    for c in takes(spec["corruption"]):
+        kw[c] = context[c]
     return kw
 
 
+def admission_clock(data: Path) -> dict:
+    """stay_id -> clock hour of ICU admission (from stays.parquet), or {} if unknown."""
+    f = Path(data) / "stays.parquet"
+    if not f.exists():
+        return {}
+    st = pd.read_parquet(f, columns=["stay_id", "intime"])
+    t = pd.to_datetime(st["intime"])
+    return dict(zip(st["stay_id"], t.dt.hour + t.dt.minute / 60))
+
+
 EXPERIMENTS = load_experiments()
+GROUPS = load_groups()
 
 
 # --- loading -----------------------------------------------------------------------------
@@ -168,7 +246,7 @@ class Panel:
     table, and every trained model, to predict on clean or corrupted copies of that table."""
 
     def __init__(self, ds: Dataset, bundles: dict, tasks: list, split: str,
-                 max_patients=None, seed: int = 0):
+                 max_patients=None, seed: int = 0, clock: dict = None):
         self.ds, self.bundles, self.tasks = ds, bundles, tasks
         self.models = list(dict.fromkeys(k for _, k in bundles))
         self.feats, self.sig_of = {}, {}
@@ -197,9 +275,11 @@ class Panel:
         self.hourly = ds.hourly[ds.hourly["stay_id"].isin(self.stays)] \
             .sort_values(["stay_id", "hour"]).reset_index(drop=True)
         train_stays = ds.split.loc[ds.split["split"] == "train", "stay_id"]
-        self.values = value_variables(ds.cfg, self.hourly.columns)
-        self.scales = fit_scales(ds.hourly[ds.hourly["stay_id"].isin(train_stays)],
-                                 variables=self.values, cfg=ds.cfg)
+        self.sets = variable_sets(ds.cfg, self.hourly.columns)
+        self.values = self.sets["measured"]
+        self.context = {"scales": fit_scales(ds.hourly[ds.hourly["stay_id"].isin(train_stays)],
+                                             variables=self.values, cfg=ds.cfg),
+                        "clock": clock or {}}
 
     def predict(self, hourly: pd.DataFrame, chunk: int = 200_000) -> dict:
         """{(task, model): predictions on the task's rows}, in slices to save memory."""
@@ -237,30 +317,44 @@ def gap_to_saved_metrics(clean: pd.DataFrame, results: list, split: str):
 
 
 def score_corrupted(panel: Panel, p0: dict, exp: str, spec: dict, level, seed: int,
-                    n_boot: int) -> tuple:
+                    n_boot: int, use_filter: bool = False) -> tuple:
     """One corruption draw: {(task, model, rows): (paired result, n rows, n events)} for all
-    and affected rows, the check row (share of values hit), and the CorruptionResult."""
-    kw = corruption_kwargs(spec, level, panel.values, panel.scales)
+    and affected rows, the check row (share of values hit), and the CorruptionResult. With
+    use_filter and a `filterable` experiment, the models are also scored after the
+    plausibility filter, as "<model>+filter"."""
+    kw = corruption_kwargs(spec, level, panel.sets, panel.context)
     res = apply(panel.hourly, spec["corruption"], seed=seed, cfg=panel.ds.cfg, **kw)
     tcols = [c for c in res.mask.columns if c in panel.values]
     observed = int(panel.hourly[tcols].notna().to_numpy().sum())
     hit = int(res.mask[tcols].to_numpy().sum())
-    check = {"experiment": exp, "level": level, "seed": seed, "observed_values": observed,
-             "values_hit": hit, "share_hit": hit / max(observed, 1),
-             "requested_share": kw.get("frac")}
-    p1 = panel.predict(res.data)
     aff = affected_rows(res, panel.keys, panel.window)
     out = {}
-    for (t, k), pr in p1.items():
-        y, g = panel.rows[t]["y"].to_numpy(), panel.rows[t]["subject_id"].to_numpy()
-        for rows_name, sel in (("all", np.ones(len(y), bool)), ("affected", aff[panel.pos[t]])):
-            out[t, k, rows_name] = (paired(y[sel], p0[t, k][sel], pr[sel], g[sel], n_boot, seed),
-                                    int(sel.sum()), int(y[sel].sum()))
+
+    def score(p1: dict, suffix: str = "") -> None:
+        for (t, k), pr in p1.items():
+            y, g = panel.rows[t]["y"].to_numpy(), panel.rows[t]["subject_id"].to_numpy()
+            for rows_name, sel in (("all", np.ones(len(y), bool)),
+                                   ("affected", aff[panel.pos[t]])):
+                out[t, k + suffix, rows_name] = (
+                    paired(y[sel], p0[t, k][sel], pr[sel], g[sel], n_boot, seed),
+                    int(sel.sum()), int(y[sel].sum()))
+
+    p1 = panel.predict(res.data)
+    score(p1)
+    removed = None
+    if use_filter and spec.get("filterable"):
+        filtered, removed = plausibility_filter(res.data, panel.ds.cfg)
+        score(p1 if removed == 0 else panel.predict(filtered), FILTERED)
+    check = {"experiment": exp, "level": level, "seed": seed, "observed_values": observed,
+             "values_hit": hit, "share_hit": hit / max(observed, 1),
+             "requested_share": kw.get("frac") if spec.get("check_share") else None,
+             "removed_by_filter": removed}
     return out, check, res, float(aff.mean())
 
 
 def run_experiments(panel: Panel, experiments: dict, seeds: int = 1, n_boot: int = 200,
-                    seed: int = 0, hist_variable: str = "heart_rate") -> tuple:
+                    seed: int = 0, hist_variable: str = "heart_rate",
+                    use_filter: bool = False) -> tuple:
     """Every level of every experiment (`seeds` draws per level, one at level 0).
     Returns (results table, clean scores, checks table, histogram samples)."""
     p0, clean = score_clean(panel)
@@ -273,7 +367,7 @@ def run_experiments(panel: Panel, experiments: dict, seeds: int = 1, n_boot: int
             for s in range(1 if lev == 0 else seeds):
                 t1 = time.time()
                 scored, check, res, affected = score_corrupted(panel, p0, exp, spec, lev,
-                                                               seed + s, n_boot)
+                                                               seed + s, n_boot, use_filter)
                 checks.append(check)
                 for (t, k, rn), d in scored.items():
                     draws.setdefault((exp, lev, t, k, rn), []).append(d)
@@ -295,6 +389,8 @@ def _report(exp, spec, lev, seed, check, affected, draws, tasks, ref, t1) -> Non
     share = f"{check['share_hit']:.1%} of values hit"
     if check["requested_share"] is not None:
         share += f" (requested {check['requested_share']:.0%})"
+    if check["removed_by_filter"] is not None:
+        share += f", filter removed {check['removed_by_filter']}"
     parts = []
     for t in tasks:
         d = draws.get((exp, lev, t, ref, "all"), [(None,)])[-1][0]
@@ -317,7 +413,7 @@ def sanity_checks(res: pd.DataFrame, checks: pd.DataFrame, worst_saved=None) -> 
     if len(fr):
         gap = (fr.share_hit - fr.requested_share).abs()
         # allowed: 3 binomial SDs (random draw), at least 0.5 percentage point
-        q = fr.requested_share
+        q = fr.requested_share.astype(float)
         tol = np.maximum(0.005, 3 * np.sqrt(q * (1 - q) / fr.observed_values.clip(lower=1)))
         print(f"SANITY share of values hit vs requested: largest gap {gap.max():.2%} -> "
               f"{'OK' if (gap <= tol).all() else 'CHECK'}")
@@ -326,14 +422,38 @@ def sanity_checks(res: pd.DataFrame, checks: pd.DataFrame, worst_saved=None) -> 
               f"{'OK' if worst_saved < 1e-6 else 'CHECK (models or data differ from training)'}")
 
 
+def summary_table(res: pd.DataFrame, experiments: dict, metric: str = "auprc") -> pd.DataFrame:
+    """Change at the strongest level of each experiment (affected predictions, mean of the
+    tasks): models x experiments, ready for a slide."""
+    rows = []
+    for exp, spec in experiments.items():
+        top = max(spec["levels"])
+        d = res[(res.experiment == exp) & (res.level == top) & (res.rows == "affected")]
+        for k, g in d.groupby("model"):
+            rows.append({"model": k, "experiment": f"{exp} ({spec['param']}={top})",
+                         "change": g[f"{metric}_delta"].mean()})
+    if not rows:
+        return pd.DataFrame()
+    t = pd.DataFrame(rows).pivot(index="model", columns="experiment", values="change")
+    return t[[c for c in [f"{e} ({experiments[e]['param']}={max(experiments[e]['levels'])})"
+                          for e in experiments] if c in t.columns]]
+
+
 def save_outputs(out: Path, tag: str, res, clean, checks, hist, experiments: dict,
-                 hist_variable: str) -> None:
+                 hist_variable: str, groups: list = ()) -> None:
+    """CSV tables, summary, and one figure page per group of experiments (`groups`: lists of
+    experiment names kept apart, e.g. basic and clinical)."""
     out.mkdir(parents=True, exist_ok=True)
     res.to_csv(out / f"robustness_{tag}.csv", index=False)
     clean.to_csv(out / f"clean_{tag}.csv", index=False)
     checks.to_csv(out / f"checks_{tag}.csv", index=False)
+    summ = summary_table(res, experiments)
+    if len(summ):
+        summ.to_csv(out / f"summary_auprc_{tag}.csv")
+        print("change in AUPRC at the strongest level (affected predictions, mean of tasks):")
+        print(summ.round(3).to_string())
     for m in METRICS:
-        plot_robustness(res, m, experiments, out / f"robustness_{m}_{tag}.png")
+        plot_pages(res, m, experiments, out / f"robustness_{m}_{tag}.png", groups)
     if hist:
         plot_histograms(hist, hist_variable, out / f"spikes_histogram_{tag}.png")
 
@@ -351,7 +471,10 @@ def main(argv=None) -> None:
     p.add_argument("--config", type=Path, default=DEFAULT_ROBUSTNESS_CONFIG,
                    help="experiments file (default configs/robustness.yaml)")
     p.add_argument("--experiments", nargs="+", default=None,
-                   help="names in the experiments file (default: its `run` list)")
+                   help="experiment or group names in the experiments file (basic, clinical, "
+                        "all; default: its `run` list)")
+    p.add_argument("--filter", action="store_true",
+                   help="also score the `filterable` experiments after a plausibility filter")
     p.add_argument("--spike-fracs", nargs="+", type=float, default=None,
                    help="fractions for spike_frac (0 is always added)")
     p.add_argument("--seeds", type=int, default=1, help="corruption draws per level")
@@ -366,31 +489,38 @@ def main(argv=None) -> None:
     t0 = time.time()
 
     known = load_experiments(a.config)
-    chosen = a.experiments or default_experiments(a.config)
-    unknown = [e for e in chosen if e not in known]
-    if unknown:
-        p.error(f"unknown experiments {unknown}; in {a.config}: {', '.join(known)}")
+    chosen = resolve_experiments(a.experiments, known, load_groups(a.config)) \
+        if a.experiments else default_experiments(a.config)
     experiments = {k: dict(known[k]) for k in chosen}
     if a.spike_fracs and "spike_frac" in experiments:
         experiments["spike_frac"]["levels"] = [0] + sorted(f for f in a.spike_fracs if f > 0)
 
+    clock = admission_clock(a.data)
+    for e in [e for e, s in experiments.items() if "clock" in takes(s["corruption"])]:
+        if not clock:
+            print(f"{e} skipped: stays.parquet with intime not found in --data")
+            experiments.pop(e)
+
     ds = Dataset(a.data)
     tasks = a.tasks or ds.cfg.label_columns
     panel = Panel(ds, load_bundles(a.results, tasks, a.models), tasks, a.split,
-                  a.max_patients, a.seed)
+                  a.max_patients, a.seed, clock)
     print(f"models: {', '.join(panel.models)} | tasks: {', '.join(tasks)} | "
-          f"{len(panel.feats)} feature set(s) | split: {a.split}", flush=True)
+          f"{len(panel.feats)} feature set(s) | split: {a.split} | experiments: "
+          f"{', '.join(experiments)}{' | with plausibility filter' if a.filter else ''}",
+          flush=True)
     print(f"{len(panel.stays)} stays, {panel.rows[tasks[0]]['subject_id'].nunique()} patients, "
           f"{len(panel.keys)} prediction times; {len(panel.values)} value variables can be "
           "corrupted", flush=True)
 
     res, clean, checks, hist = run_experiments(panel, experiments, a.seeds, a.bootstrap, a.seed,
-                                               a.hist_variable)
+                                               a.hist_variable, a.filter)
     worst_saved = None if a.max_patients else gap_to_saved_metrics(clean, a.results, a.split)
     sanity_checks(res, checks, worst_saved)
     out = a.out or Path(a.results[0]) / "robustness"
     save_outputs(out, a.split + (f"_{a.tag}" if a.tag else ""), res, clean, checks, hist,
-                 experiments, a.hist_variable)
+                 experiments, a.hist_variable,
+                 [g for k, g in load_groups(a.config).items() if k != "all"])
     print(f"done in {(time.time() - t0) / 60:.1f} min -> {out}")
 
 

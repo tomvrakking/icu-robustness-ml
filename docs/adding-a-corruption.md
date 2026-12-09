@@ -27,6 +27,7 @@ What you get:
 - `prepare` returns a sorted copy of the table, the columns to corrupt and an empty mask.
 - `draw_cells` picks a fraction of the observed cells with the given seed.
 - To size changes in training standard deviations, add a `scales: dict = None` argument. The robustness step then passes the training std of each variable; test statistics are never used.
+- To act on the time of day, add a `clock: dict = None` argument (stay_id -> clock hour of ICU admission, read from `stays.parquet`). Without that file the experiment is skipped with a message.
 - Inputs built from readings, such as `arterial_line`, follow the corrupted readings automatically (`sync_flags`).
 
 ## 2. Add an experiment
@@ -39,11 +40,13 @@ experiments:
     param: frac                 # the argument that changes along the curve
     levels: [0, 0.1, 0.3]       # first level 0 = the clean reference
     extra: {}                   # fixed arguments
-    variables: measured         # only measured values (the yes/no flags are left alone)
+    variables: measured         # measured values only; or manual_and_labs, or a list [spo2]
+    check_share: true           # `frac` is the share of values hit: checked in the sanity checks
+    filterable: true            # changes values: --filter also scores after a plausibility filter
     title: My corruption (fraction of values)
 ```
 
-Add the name to `run:` to include it by default.
+Add the name to `run:`, or to a group under `groups:` (`basic`, `clinical`), to include it by default.
 
 ## 3. Check and run it
 

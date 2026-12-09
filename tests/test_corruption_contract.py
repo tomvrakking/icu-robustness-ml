@@ -10,12 +10,14 @@ from src.evaluation import robustness
 from tests.helpers import CFG, sorted_, synthetic_hourly
 
 EXPERIMENTS = robustness.load_experiments()
-VALUES = robustness.value_variables(CFG, synthetic_hourly().columns)
+SETS = robustness.variable_sets(CFG, synthetic_hourly().columns)
 
 
 def run(df, spec, level, seed=0):
+    context = {"scales": C.fit_scales(df, SETS["measured"]),
+               "clock": {s: 20.5 for s in df["stay_id"].unique()}}  # admitted at 20:30
     return C.apply(df, spec["corruption"], seed=seed, cfg=CFG,
-                   **robustness.corruption_kwargs(spec, level, VALUES, C.fit_scales(df, VALUES)))
+                   **robustness.corruption_kwargs(spec, level, SETS, context))
 
 
 @pytest.mark.parametrize("exp", list(EXPERIMENTS))
@@ -42,6 +44,7 @@ def test_configured_experiments_use_registered_corruptions():
     for exp, spec in EXPERIMENTS.items():
         assert spec["corruption"] in C.CORRUPTIONS, exp
     assert set(robustness.default_experiments()) <= set(EXPERIMENTS)
+    assert set(robustness.GROUPS["all"]) == set(EXPERIMENTS)
     with pytest.raises(ValueError, match="already registered"):
         C.register_corruption("spikes")(lambda df, **_: None)
 

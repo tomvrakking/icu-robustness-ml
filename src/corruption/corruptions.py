@@ -351,6 +351,177 @@ def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int =
     return _result(out, mask, "unit_error", frac_stays=frac_stays, seed=seed, variable=variable)
 
 
+# Clinical scenarios (closer to what goes wrong on a ward)
+
+@register_corruption("lab_gap")
+def lab_gap(df, hours: int, frac_stays: float = 1.0, variables=None, seed: int = 0, cfg=None,
+            **_) -> CorruptionResult:
+    """No lab results for `hours` consecutive ICU hours (lab down, samples lost): every lab
+    value in one random block per stay is removed."""
+    c = _cfg(cfg)
+    res = block_missing.__wrapped__(df, hours, variables=variables or c.labs,
+                                    frac_stays=frac_stays, seed=seed, cfg=cfg)
+    res.name = "lab_gap"
+    return res
+
+
+@register_corruption("delayed_labs")
+def delayed_labs(df, hours: int, frac: float = 1.0, variables=None, seed: int = 0, cfg=None,
+                 **_) -> CorruptionResult:
+    """Lab results reach the system `hours` hours late (busy lab, message queue): a fraction
+    `frac` of the observed lab values move `hours` bins later in the same stay. A value
+    pushed past the end of the stay is lost; if the later bin already has a value of the
+    same test, the two are averaged (as the hourly table would)."""
+    c = _cfg(cfg)
+    out, variables, mask, cfg = _prep(df, variables, c.labs, cfg)
+    if hours <= 0 or frac <= 0:
+        return _result(out, mask, "delayed_labs", hours=hours, frac=frac, seed=seed,
+                       variables=variables)
+    rng = np.random.default_rng(seed)
+    hits = _draw(out, variables, frac, rng, None, cfg)
+    sid = out["stay_id"].to_numpy()
+    n = len(out)
+    src_all = np.arange(n)
+    dst_all = src_all + hours
+    same_stay = np.zeros(n, dtype=bool)
+    ok = dst_all < n
+    same_stay[ok] = sid[dst_all[ok]] == sid[src_all[ok]]
+    for v in variables:
+        vals = out[v].to_numpy(copy=True)
+        moving = hits[v]
+        src = np.flatnonzero(moving)
+        keep = same_stay[src]
+        moved_vals = vals[src[keep]]
+        dst = src[keep] + hours
+        vals[src] = np.nan                       # gone from where it was measured
+        changed = moving.copy()
+        old = vals[dst]
+        vals[dst] = np.where(np.isnan(old), moved_vals, (old + moved_vals) / 2)
+        changed[dst] = True
+        out[v] = vals
+        mask[v] = changed
+    return _result(out, mask, "delayed_labs", hours=hours, frac=frac, seed=seed,
+                   variables=variables)
+
+
+BP = ["sbp", "dbp", "map"]
+
+
+@register_corruption("arterial_artifact")
+def arterial_artifact(df, kind: str = "flush", hours: int = 1, offset: float = 20.0,
+                      frac_stays: float = 1.0, variables=None, seed: int = 0, cfg=None,
+                      **_) -> CorruptionResult:
+    """Arterial line problems on the blood pressures, in one random block per stay.
+    flush: the line is flushed and the monitor records very high pressures (85-100 % of the
+    plausible maximum, so they stay inside the ranges). offset: the transducer is at the
+    wrong height or badly zeroed, every pressure is off by `offset` mmHg (sign drawn per
+    stay) for `hours` hours. Applies to every stay: the table does not tell cuff and
+    arterial readings apart."""
+    if kind not in ("flush", "offset"):
+        raise ValueError("kind must be 'flush' or 'offset'")
+    c = _cfg(cfg)
+    out, variables, mask, cfg = _prep(df, variables or [v for v in BP if v in df.columns], [], cfg)
+    rng = np.random.default_rng(seed)
+    for _, rows in _icu_stays(out):
+        hit_stay = rng.random() < frac_stays
+        block = _random_block(rows, hours, rng)
+        sign = rng.choice([-1.0, 1.0])
+        if not hit_stay or len(block) == 0:
+            continue
+        for v in variables:
+            obs = block[~np.isnan(out[v].to_numpy()[block])]
+            if len(obs) == 0:
+                continue
+            if kind == "flush":
+                hi = c.spec(v)["range"][1]
+                new = hi * rng.uniform(0.85, 1.0, len(obs))
+            else:
+                new = out[v].to_numpy()[obs] + sign * offset
+            out.loc[obs, v] = new
+            mask.loc[obs, v] = True
+    return _result(out, mask, "arterial_artifact", kind=kind, hours=hours, offset=offset,
+                   frac_stays=frac_stays, seed=seed, variables=variables)
+
+
+@register_corruption("electrical_interference")
+def electrical_interference(df, magnitude: float, hours: int = 1, scales: dict = None,
+                            variables=None, frac_stays: float = 1.0, seed: int = 0, cfg=None,
+                            **_) -> CorruptionResult:
+    """Electrical interference (e.g. electrosurgery or a nearby device): for `hours` hours in
+    one random block per stay, every monitor signal recorded at the same time is disturbed
+    by N(0, (magnitude * std)^2), all channels together."""
+    c = _cfg(cfg)
+    out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
+    scales = _need_scales(scales, variables)
+    rng = np.random.default_rng(seed)
+    in_block = np.zeros(len(out), dtype=bool)
+    for _, rows in _icu_stays(out):
+        hit_stay = rng.random() < frac_stays
+        block = _random_block(rows, hours, rng)
+        if hit_stay:
+            in_block[block] = True
+    for v in variables:
+        hit = in_block & out[v].notna().to_numpy()
+        out.loc[hit, v] += rng.normal(0.0, magnitude * scales[v], int(hit.sum()))
+        mask[v] = hit
+    return _result(out, mask, "electrical_interference", magnitude=magnitude, hours=hours,
+                   frac_stays=frac_stays, seed=seed, variables=variables)
+
+
+@register_corruption("night_missing")
+def night_missing(df, frac: float, clock: dict = None, night=(0, 6), variables=None,
+                  seed: int = 0, cfg=None, **_) -> CorruptionResult:
+    """Fewer measurements at night (fewer staff, patients left to sleep): a fraction `frac` of
+    the observed values recorded between night[0] and night[1] o'clock are removed.
+    `clock` maps stay_id -> clock hour of ICU admission (0-24, e.g. from stays.intime;
+    MIMIC keeps the time of day when it shifts dates)."""
+    if clock is None:
+        raise ValueError("pass clock={stay_id: admission hour of day}")
+    c = _cfg(cfg)
+    out, variables, mask, cfg = _prep(df, variables, c.measured_variables, cfg)
+    start = out["stay_id"].map(clock).to_numpy(dtype=float)
+    if np.isnan(start).any():
+        raise KeyError("clock is missing some stays")
+    hod = np.mod(start + out["hour"].to_numpy(), 24)
+    lo, hi = night
+    at_night = (hod >= lo) & (hod < hi) if lo < hi else (hod >= lo) | (hod < hi)
+    hits = _draw(out, variables, frac, np.random.default_rng(seed), None, cfg)
+    for v in variables:
+        hit = hits[v] & at_night
+        out.loc[hit, v] = np.nan
+        mask[v] = hit
+    return _result(out, mask, "night_missing", frac=frac, night=list(night), seed=seed,
+                   variables=variables)
+
+
+# models scored after the plausibility filter are reported as "<model>+filter"
+FILTERED = "+filter"
+
+
+def plausibility_filter(df, cfg=None, variables=None):
+    """Test-time cleaning, as a simple monitoring system would do: values outside the
+    configured plausible `range` are set to missing. Returns (table, number removed).
+    The training data already went through the same rule when the dataset was built."""
+    c = _cfg(cfg)
+    out = df.copy()
+    removed = 0
+    for v in variables or [x for x in c.dynamic_variables if x in df.columns]:
+        try:
+            r = c.spec(v).get("range")
+        except KeyError:
+            continue
+        if not r:
+            continue
+        x = out[v].to_numpy(dtype=float)
+        bad = ~np.isnan(x) & ((x < r[0]) | (x > r[1]))
+        if bad.any():
+            x = x.copy()
+            x[bad] = np.nan
+            out[v] = x
+            removed += int(bad.sum())
+    return out, removed
+
+
 def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> CorruptionResult:
     """Updates inputs with `depends_on` (e.g. arterial_line) when the readings they come
     from were removed."""

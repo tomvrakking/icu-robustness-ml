@@ -33,8 +33,11 @@ python -m src.evaluation.seeds --runs data/results/full_final/seed* --before dat
     --out data/results/full_final
 python -m src.visualization.tuning --tuning data/results/full_tuning --results data/results/full_final/seed0
 
-# robustness (experiments of configs/robustness.yaml; --experiments to choose)
+# robustness (experiments of configs/robustness.yaml; --experiments basic | clinical | all | names;
+# --filter also scores the models after a plausibility filter at test time)
 python -m src.evaluation.robustness --data data/processed/full --results data/results/full
+python -m src.evaluation.robustness --data data/processed/full --results data/results/full \
+    --experiments all --filter --tag all
 
 # variants (--cache reuses the split event files of the full run)
 python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_no_treat --disable treatments --cache data/interim/full
