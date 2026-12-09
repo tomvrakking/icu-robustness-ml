@@ -15,7 +15,6 @@ import time
 import traceback
 from pathlib import Path
 
-import yaml
 
 from src.config import REPO_ROOT, load_data_config, load_model_config
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "icu-robustness-ml"
 version = "0.1.0"
-description = "How robust are ICU early-warning models to missing and erroneous measurements? (MIMIC-IV)"
+description = "Benchmarking time-series models for robust ICU event prediction (MIMIC-IV)"
 readme = "README.md"
 requires-python = ">=3.9"
 # ranges tested: Python 3.9 (numpy 1.26, pandas 2.2) and 3.11 (requirements-lock.txt)

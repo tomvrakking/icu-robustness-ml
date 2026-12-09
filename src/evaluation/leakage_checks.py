@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 from src.evaluation.metrics import point_metrics
 from src.models.registry import make_model

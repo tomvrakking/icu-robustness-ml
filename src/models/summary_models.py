@@ -67,8 +67,7 @@ class LogisticModel(Model):
         for a in range(0, len(X), 100_000):  # in slices to save memory
             x, z = X[a:a + 100_000], Z[a:a + 100_000]
             nan = np.isnan(x)
-            imputer = getattr(self, "imputer", None)  # older saved models have none
-            z[:, :n] = self._impute(x) if imputer is not None else np.where(nan, self.median, x)
+            z[:, :n] = self._impute(x) if self.imputer is not None else np.where(nan, self.fill, x)
             z[:, n:] = nan[:, self.flag_cols]
             z -= self.mean
             z /= self.sd
@@ -84,7 +83,7 @@ class LogisticModel(Model):
             self.flag_cols = np.array([], dtype=int)
         n = X.shape[1]
         k = n + len(self.flag_cols)
-        self.median = np.zeros(n, np.float32)
+        self.fill = np.zeros(n, np.float32)  # value put in place of NaN, per feature
         self.mean, self.sd = np.zeros(k, np.float32), np.ones(k, np.float32)
         if self.imputation == "iterative":
             sub = self._fit_imputer(X)
@@ -92,15 +91,15 @@ class LogisticModel(Model):
             col = X[:, i].astype(np.float64)
             ok = ~np.isnan(col)
             if ok.any():
-                self.median[i] = np.median(col[ok])
+                self.fill[i] = np.median(col[ok])
             if self.imputation == "normal":
                 normal = fill_values(names[i:i + 1], "normal")[0]
                 if not np.isnan(normal):
-                    self.median[i] = normal  # the fill value (named median for history)
+                    self.fill[i] = normal
             if self.imputation == "iterative":
                 col = sub[:, i]  # scaled on the imputed subsample
             else:
-                col[~ok] = self.median[i]
+                col[~ok] = self.fill[i]
             self._scale(i, col)
         for j, i in enumerate(self.flag_cols):
             self._scale(n + j, np.isnan(X[:, i]).astype(np.float64))
@@ -168,8 +167,6 @@ class LogisticModel(Model):
 class LightGBMModel(Model):
     """imputation: none (default) = NaN is handled by LightGBM itself; median = NaN replaced
     by the training median first (to compare with the native handling)."""
-
-    imputation = "none"  # models saved before the option existed have no attribute
 
     def __init__(self, early_stopping_rounds=50, seed=0, imputation="none", **params):
         if imputation not in ("none", "median"):

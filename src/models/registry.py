@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from functools import lru_cache
+from functools import cache
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -62,7 +62,7 @@ def register(name: str):
     return wrap
 
 
-@lru_cache(maxsize=None)
+@cache
 def load_plugins() -> None:
     """Imports the built-in models and every module of src/models/plugins (except _*.py)."""
     importlib.import_module("src.models.summary_models")
@@ -115,7 +115,7 @@ def check_names(mcfg: dict, names: list) -> None:
         model_class(class_name(n, mcfg["models"][n]))
 
 
-@lru_cache(maxsize=None)
+@cache
 def _display_table() -> dict:
     import yaml
 

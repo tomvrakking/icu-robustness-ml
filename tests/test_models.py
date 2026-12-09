@@ -1,5 +1,4 @@
 """Features, metrics and models, on invented data."""
-import copy
 
 import numpy as np
 import pandas as pd

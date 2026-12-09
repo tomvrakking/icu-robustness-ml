@@ -18,7 +18,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 from sklearn.metrics import precision_recall_curve, roc_curve  # noqa: E402
 
 from src.models.registry import display_order  # noqa: E402
-from src.visualization.style import (INK, INK2, MUTED, SURFACE,  # noqa: E402
+from src.visualization.style import (INK, INK2, MUTED, SERIES, SURFACE,  # noqa: E402
                                      model_colour, model_label, model_legend, new_figure,
                                      save_figure, style_axes)
 
@@ -47,7 +47,7 @@ def cohort_flow(data: Path, out: Path) -> Path:
     style_axes(ax, grid_axis="x")
     y = np.arange(len(steps))[::-1]
     n = steps["stays"].to_numpy()
-    ax.barh(y, n, height=0.55, color=model_colour("lr"), edgecolor=SURFACE, linewidth=2)
+    ax.barh(y, n, height=0.55, color=SERIES[0], edgecolor=SURFACE, linewidth=2)
     for i, (yi, v) in enumerate(zip(y, n)):
         txt = f"{v:,}" + (f"   ({n[i - 1] - v:,} removed)" if i else "")
         ax.text(v + n.max() * 0.01, yi, txt, va="center", fontsize=8.5, color=INK2)
@@ -214,8 +214,8 @@ def calibration(results: Path, out: Path, split: str = "val") -> Path:
         style_axes(ax, task_label(task), grid_axis="both")
         style_axes(axh, grid_axis="y")
         ax.plot([lo_lim, hi_lim], [lo_lim, hi_lim], color=MUTED, linestyle=":", linewidth=1.2, zorder=1)
-        models = [m for t, m, _ in files if t == task]
-        for m in display_order(models):
+        models = display_order([m for t, m, _ in files if t == task])
+        for m in models:
             d = pd.read_parquet(results / task / m / f"predictions_{split}.parquet")
             w = d["w"].to_numpy() if "w" in d else None
             b = calibration_bins(d["y"], d["p"], w)
@@ -231,8 +231,9 @@ def calibration(results: Path, out: Path, split: str = "val") -> Path:
                      density=False)
             mean_obs = float(np.average(d["y"], weights=w))
             mean_pred = float(np.average(d["p"], weights=w))
-            if m == "lightgbm" or len(models) == 1:
-                ax.text(0.03, 0.97, f"event rate {mean_obs:.4f}\nLightGBM mean prediction {mean_pred:.4f}",
+            if m == models[0]:  # the first model of `display:` in configs/models.yaml
+                ax.text(0.03, 0.97, f"event rate {mean_obs:.4f}\n{model_label(m)} mean prediction "
+                                    f"{mean_pred:.4f}",
                         transform=ax.transAxes, va="top", fontsize=7.5, color=INK2)
         for a_ in (ax, axh):
             a_.set_xscale("log")

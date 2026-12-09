@@ -31,7 +31,7 @@ from src.data.extract import available_time, hour_bin
 from src.data.partition import needed_items
 from src.evaluation.compare import compare_predictions
 from src.features.summary import build_features, feature_names
-from src.config import DEFAULT_MODEL_CONFIG
+from src.config import DEFAULT_MODEL_CONFIG, load_model_config
 from src.data.dataset import Dataset, cap_rows
 from src.features.featurizer import Featurizer
 from src.models.registry import make_model
@@ -184,10 +184,11 @@ def main() -> None:
     a.add_argument("--skip-categories", nargs="*", default=SKIP_CATEGORIES,
                    help="chart item categories (d_items) left out")
     a.add_argument("--lab-hold-hours", type=int, default=None, metavar="HOURS")
+    a.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
     a = a.parse_args()
 
     t0 = time.time()
-    mcfg = yaml.safe_load(a.config.read_text())
+    mcfg = load_model_config(a.config, a.profile)
     set_lab_hold(mcfg, a.lab_hold_hours)
     seed = mcfg["seed"]
     ds = Dataset(a.data)

@@ -91,7 +91,7 @@ def test_imputation_variants(trained):
         X, y, X[:50], y[:50], None, feat.names) for imp in ("median_flags", "median", "normal")}
     assert len(fit["median"].flag_cols) == 0 < len(fit["median_flags"].flag_cols)
     i = feat.names.index("heart_rate__last")  # never measured in the invented data
-    assert fit["normal"].median[i] == 80 and fit["median_flags"].median[i] == 0
+    assert fit["normal"].fill[i] == 80 and fit["median_flags"].fill[i] == 0
     names = ["map__last", "map__wdelta", "map__since", "map__wcount", "age", "weight__last"]
     f = fill_values(names, "normal")
     assert f[0] == 85 and f[1] == 0 and np.isnan(f[2:]).all()

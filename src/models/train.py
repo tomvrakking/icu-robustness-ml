@@ -36,7 +36,7 @@ def tuning_patients(ds: Dataset, frac, seed: int) -> set:
 
 def fit_and_tuning_rows(ds: Dataset, task: str, mcfg: dict, seed: int) -> tuple:
     """(fit rows, tuning rows) of a task, both capped. Without tuning_patients the
-    validation split is used for tuning (old behaviour)."""
+    validation split is used for tuning."""
     t, weighting = mcfg["training"], mcfg.get("weighting", "none")
     tr = ds.rows(task, "train", weighting)
     held = tuning_patients(ds, t.get("tuning_patients"), seed)
@@ -172,8 +172,7 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
         pd.DataFrame(info).to_csv(out / "training_info.csv", index=False)
         pd.DataFrame(curves, columns=["task", "model", "seed", "x_kind", "x", "tuning_log_loss"]
                      ).to_csv(out / "learning_curves.csv", index=False)
-    res = pd.DataFrame(results)
-    return res
+    return pd.DataFrame(results)
 
 
 def print_results(res: pd.DataFrame) -> None:
@@ -216,7 +215,7 @@ def main() -> None:
     try:
         check_names(mcfg, models)
     except (ValueError, KeyError) as e:
-        raise SystemExit(str(e))
+        raise SystemExit(str(e)) from None
     res = run(ds, mcfg, a.out, models, tasks, a.test)
     print_results(res)
     print("->", a.out)

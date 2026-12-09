@@ -348,7 +348,7 @@ def test_truncated_file_is_detected_and_never_looks_finished(mimic, tmp_path):
     f.write_bytes(f.read_bytes()[:-40])
     (mimic / "SHA256SUMS.txt").write_text("\n".join(lines))
     assert any("labevents" in p and "incomplete" in p for p in check_files(mimic))
-    with pytest.raises(Exception):
+    with pytest.raises((OSError, EOFError, ValueError)):  # gzip / arrow read error
         build_all(mimic, tmp_path / "o", base_cfg())
     assert not (tmp_path / "o/hourly.parquet").exists()
 

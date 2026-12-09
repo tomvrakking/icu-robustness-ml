@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
@@ -116,7 +116,7 @@ class DataConfig:
                     out.append(v)
         return out
 
-    def with_groups(self, enable: Sequence[str] = (), disable: Sequence[str] = ()) -> "DataConfig":
+    def with_groups(self, enable: Sequence[str] = (), disable: Sequence[str] = ()) -> DataConfig:
         raw = copy.deepcopy(self.raw)
         for g in list(enable) + list(disable):
             if g not in raw.get("optional_groups", {}):
@@ -202,7 +202,7 @@ def with_profile(base: dict, profile: Optional[str], section: str) -> dict:
     return deep_merge(base, load_profile(profile).get(section) or {})
 
 
-@lru_cache(maxsize=None)
+@cache
 def _load(path: str) -> DataConfig:
     with open(path) as f:
         cfg = DataConfig(yaml.safe_load(f), Path(path))

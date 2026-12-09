@@ -30,15 +30,12 @@ def test_iterative_fill_uses_correlated_features():
     assert m.flag_cols.tolist() == [0, 1, 2]                 # missing flags are kept
 
 
-def test_iterative_rows_cap_and_old_models_still_predict():
+def test_iterative_imputation_with_a_row_cap_predicts():
     X, y, names = correlated()
     X[::3, 1] = np.nan
     m = make_model("lr", {"C": [1.0], "imputation": "iterative", "iterative_rows": 500}).fit(
         X, y, X[:200], y[:200], None, names)
     assert np.isfinite(m.predict(X)).all()
-    old = make_model("lr", {"C": [1.0]}).fit(X, y, X[:200], y[:200], None, names)
-    del old.imputer                                          # as in bundles saved before
-    assert np.isfinite(old.predict(X)).all()
 
 
 def test_masked_hourly_only_removes_measured_values_of_some_stays(data):

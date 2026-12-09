@@ -108,6 +108,17 @@ def _icu_stays(out):
         yield sid, icu[pos]
 
 
+def _stay_blocks(out, hours: int, frac_stays: float, rng) -> np.ndarray:
+    """True on one random block of `hours` ICU hours in each stay hit (a share `frac_stays`)."""
+    in_block = np.zeros(len(out), dtype=bool)
+    for _, rows in _icu_stays(out):
+        hit_stay = rng.random() < frac_stays
+        block = _random_block(rows, hours, rng)
+        if hit_stay:
+            in_block[block] = True
+    return in_block
+
+
 def _result(out, mask, name, **params) -> CorruptionResult:
     return CorruptionResult(out, mask, name, params)
 
@@ -170,13 +181,7 @@ def block_missing(df, hours: int, variables=None, frac_stays: float = 1.0, seed:
     """Monitor disconnected: `hours` consecutive hours of monitor vitals are lost."""
     c = _cfg(cfg)
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
-    rng = np.random.default_rng(seed)
-    in_block = np.zeros(len(out), dtype=bool)
-    for _, rows in _icu_stays(out):
-        hit_stay = rng.random() < frac_stays
-        block = _random_block(rows, hours, rng)
-        if hit_stay:
-            in_block[block] = True
+    in_block = _stay_blocks(out, hours, frac_stays, np.random.default_rng(seed))
     for v in variables:
         hit = in_block & out[v].notna().to_numpy()
         out.loc[hit, v] = np.nan
@@ -193,11 +198,6 @@ def drop_variables(df, variables: Sequence[str], seed: int = 0, cfg=None, **_) -
         mask[v] = out[v].notna().to_numpy()
         out[v] = np.nan
     return _result(out, mask, "drop_variables", variables=variables)
-
-
-@register_corruption("drop_variable")
-def drop_variable(df, variable: str, seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    return drop_variables(df, [variable], seed=seed, cfg=cfg)
 
 
 # Sensor artefacts
@@ -454,12 +454,7 @@ def electrical_interference(df, magnitude: float, hours: int = 1, scales: dict =
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
     scales = _need_scales(scales, variables)
     rng = np.random.default_rng(seed)
-    in_block = np.zeros(len(out), dtype=bool)
-    for _, rows in _icu_stays(out):
-        hit_stay = rng.random() < frac_stays
-        block = _random_block(rows, hours, rng)
-        if hit_stay:
-            in_block[block] = True
+    in_block = _stay_blocks(out, hours, frac_stays, rng)
     for v in variables:
         hit = in_block & out[v].notna().to_numpy()
         out.loc[hit, v] += rng.normal(0.0, magnitude * scales[v], int(hit.sum()))
@@ -522,6 +517,13 @@ def plausibility_filter(df, cfg=None, variables=None):
     return out, removed
 
 
+def _seen_recently(df: pd.DataFrame, deps: list, hold: int) -> np.ndarray:
+    """True where one of `deps` was measured in the last `hold` hours of the stay."""
+    seen = df[deps].notna().any(axis=1).astype(float)
+    return seen.groupby(df["stay_id"]).transform(
+        lambda x: x.rolling(hold, min_periods=1).max()).astype(bool).to_numpy()
+
+
 def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> CorruptionResult:
     """Updates inputs with `depends_on` (e.g. arterial_line) when the readings they come
     from were removed."""
@@ -536,12 +538,8 @@ def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> 
         if not deps:
             continue
         hold = int(spec.get("hold_hours", 1))
-
-        def recent(df):
-            seen = df[deps].notna().any(axis=1).astype(float)
-            return seen.groupby(df["stay_id"]).transform(
-                lambda x: x.rolling(hold, min_periods=1).max()).astype(bool).to_numpy()
-        lost = recent(before) & ~recent(out) & out[var].notna().to_numpy()
+        lost = (_seen_recently(before, deps, hold) & ~_seen_recently(out, deps, hold)
+                & out[var].notna().to_numpy())
         if spec.get("kind") in ("charted_flag", "active"):
             lost &= out[var].to_numpy() != 0
             new_value = 0.0

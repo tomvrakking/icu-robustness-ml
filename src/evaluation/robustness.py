@@ -65,6 +65,7 @@ from src.corruption.corruptions import (CORRUPTIONS, FILTERED, apply, fit_scales
                                         plausibility_filter)
 from src.evaluation.metrics import Ranked, bootstrap_weights
 from src.data.dataset import Dataset
+from src.models.registry import display_order
 from src.visualization.robustness import plot_histograms, plot_pages
 
 METRICS = ("auroc", "auprc")
@@ -361,7 +362,7 @@ def run_experiments(panel: Panel, experiments: dict, seeds: int = 1, n_boot: int
     print("clean scores:")
     print(clean.round(3).to_string(index=False), flush=True)
     draws, checks, hist = {}, [], []
-    ref = next((k for k in ("lightgbm", "lr") if k in panel.models), panel.models[0])
+    ref = display_order(panel.models)[0]  # model whose changes are printed while running
     for exp, spec in experiments.items():
         for lev in spec["levels"]:
             for s in range(1 if lev == 0 else seeds):
