@@ -106,7 +106,8 @@ def test_tune_writes_a_config_that_train_uses(data, tmp_path):
     # a plugin model with a grid of its own
     m["models"]["small_tree"] = {}
     tq = quick()
-    tq["grids"]["models"] = {"small_tree": {"max_depth": [2, 4], "min_samples_leaf": [200, 50]}}
+    tq["models"]["small_tree"] = {"search": "grid", "fit_rows": 5000,
+                                  "grid": {"max_depth": [2, 4], "min_samples_leaf": [200, 50]}}
     best = tune(ds, m, tq, tmp_path / "tuning", ["vaso_4h", "mortality_24h"])
     for f in ("features", "lr", "lightgbm", "ebm", "recheck"):
         t = pd.read_csv(tmp_path / "tuning" / f"{f}.csv")
@@ -117,7 +118,7 @@ def test_tune_writes_a_config_that_train_uses(data, tmp_path):
     assert loaded["models"]["lr_masked"]["mask_missing"] == m["models"]["lr_masked"]["mask_missing"]
     assert loaded["features"]["window_hours"] in quick()["features"]["window_hours"]
     # a plugin model with a grid in tuning.yaml is searched and gets its own per-task choice
-    grid = tq["grids"]["models"]["small_tree"]
+    grid = tq["models"]["small_tree"]["grid"]
     combos = int(np.prod([len(v) for v in grid.values()]))
     assert len(pd.read_csv(tmp_path / "tuning" / "small_tree.csv")) == 2 * combos  # 2 tasks
     for task in ("vaso_4h", "mortality_24h"):
@@ -152,7 +153,7 @@ def test_tune_writes_a_config_that_train_uses(data, tmp_path):
     figures.main(["--tuning", str(tmp_path / "tuning"), "--results", str(tmp_path / "seed0")])
     made = {f.name for f in (tmp_path / "tuning" / "figures").glob("*.png")}
     assert made == {"tuning_features.png", "tuning_lr.png", "tuning_lightgbm.png", "tuning_ebm.png",
-                    "learning_curves_lightgbm.png", "learning_curves_lr.png"}
+                    "tuning_small_tree.png", "learning_curves_trees.png", "learning_curves_C.png"}
 
 
 def test_tune_refuses_to_tune_on_validation(data, tmp_path):
@@ -162,14 +163,26 @@ def test_tune_refuses_to_tune_on_validation(data, tmp_path):
         tune(Dataset(data), m, quick(), tmp_path, ["vaso_4h"])
 
 
-def test_a_grid_is_only_for_models_without_a_built_in_search():
-    from src.models.tune import grids_of
+def test_each_search_names_a_model_block_and_a_known_search():
+    from src.models.tune import SEARCHES, searches_of
     m = small()
-    with pytest.raises(SystemExit, match="lr_masked.*lr search"):
-        grids_of(m, {"grids": {"models": {"lr_masked": {"C": [1]}}}})
     with pytest.raises(SystemExit, match="not in the models config"):
-        grids_of(m, {"grids": {"models": {"nope": {"a": [1]}}}})
-    assert grids_of(m, {}) == {}
+        searches_of(m, {"models": {"nope": {"search": "grid", "grid": {"a": [1]}}}})
+    with pytest.raises(SystemExit, match="unknown search 'magic'"):
+        searches_of(m, {"models": {"lr": {"search": "magic"}}})
+    assert searches_of(m, {"models": {}}) == {}
+    assert set(searches_of(m, quick())) == {"lr", "lightgbm", "ebm"}
+    assert {"c_path", "halving", "grid"} <= set(SEARCHES)
+
+
+def test_a_variant_takes_the_choice_of_its_class_unless_it_has_its_own():
+    from src.models.tune import best_config
+    m = small()
+    best = best_config(m, {"window_hours": 24}, {"lr": {"t": {"C": [1]}}, "lr_masked": {}})
+    assert best["models"]["lr_median"]["per_task"] == {"t": {"C": [1]}}  # class lr
+    assert best["models"]["lr_masked"]["per_task"] == {"t": {"C": [1]}}  # own search found nothing
+    best = best_config(m, {"window_hours": 24}, {"lr": {"t": {"C": [1]}}, "lr_masked": {"t": {"C": [2]}}})
+    assert best["models"]["lr_masked"]["per_task"] == {"t": {"C": [2]}}
 
 
 def test_tuning_skips_the_tasks_training_would_skip(data, capsys):

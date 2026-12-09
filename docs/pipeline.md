@@ -93,7 +93,7 @@ python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 --
     - `learning_curves.csv`
     - one `bundle.joblib` per model.
 - **`src/models/tune.py`**
-  - Searches the feature settings, the LR `C` grid, LightGBM by successive halving, the EBM grid, and the `grids` of any other model.
+  - Searches the feature settings, then each model listed under `models:` in `configs/tuning.yaml` with its `search`: `c_path` (every C in one fit, for `lr`), `halving` (successive halving, for `lightgbm`) or `grid` (every combination, for `ebm` and any plugin model). A new search is a function decorated with `@register_search`.
   - Each choice keeps the simplest setting within one bootstrap SE of the best.
 - **`src/corruption/corruptions.py`**: missing data, sensor artefacts and entry errors on the hourly table. More corruptions go in `plugins/` ([adding-a-corruption.md](adding-a-corruption.md)).
 - **`src/evaluation/`**:

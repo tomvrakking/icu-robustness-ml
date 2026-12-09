@@ -70,13 +70,14 @@ To train it every time, add it to `default_models` in `configs/models.yaml`. On 
 
 ## Tuning it (optional)
 
-`src.models.tune` tries every combination of a grid listed in `configs/tuning.yaml`. Put each list in order from simplest to most complex: among the settings within one bootstrap SE of the best, the simplest is kept, per task.
+Add an entry under `models:` in `configs/tuning.yaml`. With `search: grid`, `src.models.tune` tries every combination. Put each list in order from simplest to most complex: among the settings within one bootstrap SE of the best, the simplest is kept, per task.
 
 ```yaml
-grids:
-  fit_rows: 300000
-  models:
-    my_model:
+models:
+  my_model:
+    search: grid
+    fit_rows: 300000
+    grid:
       depth: [2, 3, 5]
 ```
 

@@ -6,7 +6,7 @@ Settings are in four files under `configs/`. No setting is hard-coded in the scr
 |---|---|---|
 | `data.yaml` | cohort rules, inputs (item ids), optional input groups, outcomes, split | `run_all`, build, every later step via the copy saved with the dataset |
 | `models.yaml` | `default_models`, features, training caps, one block per model, `display` (figure labels and colours), bootstrap | `run_all`, `train`, `tune` |
-| `tuning.yaml` | search budgets and grids of `src.models.tune`; `quick` = tiny budgets for smoke tests | `tune` |
+| `tuning.yaml` | feature search, one search per model (`c_path`, `halving`, `grid`) with its budget, the recheck; `quick` = tiny budgets for smoke tests | `tune` |
 | `robustness.yaml` | robustness experiments and which run by default | `robustness` |
 
 A run copies the config it used next to its outputs: `data_config.yaml` in `data/processed/<name>/`, and `models_config.yaml` in `data/results/<name>/`. You can always see what produced a result.
