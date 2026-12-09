@@ -95,3 +95,29 @@ def test_model_and_tuning_configs_load_with_profile_and_quick():
     assert config.load_tuning_config() == t  # the quick budgets only with quick=True
     assert config.load_tuning_config(quick=True) == config.deep_merge(t, quick)
     assert config.load_tuning_config(profile="demo")["n_bootstrap"] == 50
+
+
+def test_fetch_retries_server_errors_only(tmp_path, monkeypatch):
+    import io
+    import urllib.error
+
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append(req.full_url)
+        code = codes.pop(0)
+        if code != 200:
+            raise urllib.error.HTTPError(req.full_url, code, "error", {}, None)
+        return io.BytesIO(b"data")
+
+    monkeypatch.setattr(get_demo.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(get_demo.time, "sleep", lambda s: None)
+    codes = [502, 503, 200]
+    get_demo.fetch("https://x/a", tmp_path / "a")
+    assert (tmp_path / "a").read_bytes() == b"data" and len(calls) == 3
+
+    calls.clear()
+    codes = [404]
+    with pytest.raises(urllib.error.HTTPError):
+        get_demo.fetch("https://x/b", tmp_path / "b")
+    assert len(calls) == 1

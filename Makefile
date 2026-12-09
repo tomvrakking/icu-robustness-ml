@@ -7,7 +7,7 @@ DEMO   := data/raw/mimiciv-demo/2.2
 help:
 	@echo "make install    install the repo and its test tools (pip install -r requirements.txt)"
 	@echo "make test       run the tests (invented data, about 1 min)"
-	@echo "make demo-data  download the open MIMIC-IV demo (100 patients, ~15 MB) to $(DEMO)"
+	@echo "make demo-data  download the open MIMIC-IV demo (100 patients, ~8 MB) to $(DEMO)"
 	@echo "make demo       whole pipeline on the demo: build, train, robustness, figures"
 	@echo "make jed        full run on the EPFL Jed cluster (see docs/cluster.md)"
 

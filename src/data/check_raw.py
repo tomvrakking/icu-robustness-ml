@@ -30,7 +30,8 @@ def _checksums(mimic_dir: Path) -> dict:
     return {line.split()[1]: line.split()[0] for line in f.read_text().splitlines() if line.strip()}
 
 
-def _sha(path: Path) -> str:
+def sha256(path: Path) -> str:
+    """SHA-256 of a file, read in blocks (the full tables are several GB)."""
     d = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 24), b""):
@@ -53,7 +54,7 @@ def check_files(mimic_dir: Path) -> list:
         if missing:
             problems.append(f"{table}: columns missing {missing}")
         want = sums.get(f"{table}.csv.gz")
-        if want and _sha(f) != want:
+        if want and sha256(f) != want:
             problems.append(f"{table}: file incomplete or damaged (wrong checksum), download again")
         elif sums and not want:
             problems.append(f"{table}: not listed in SHA256SUMS.txt")
