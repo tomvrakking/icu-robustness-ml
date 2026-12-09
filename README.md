@@ -91,7 +91,3 @@ docs/           pipeline, configuration, data, cluster, adding a model or corrup
 ## Data and privacy
 
 MIMIC-IV is credentialed data. Never commit, upload or paste patient-level data into issues, chats or AI tools. That includes rows, single predictions, and screenshots of single stays. Aggregate results are fine. Everything under `data/` is ignored by git. [docs/data.md](docs/data.md) has the details and the citations.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, the contract tests, and how to propose a change.
