@@ -39,7 +39,9 @@ rows, with a paired patient-level bootstrap. With --seeds N each setting is redr
 the point is the mean change and the interval pools the bootstrap replicates of all draws.
 
 Sanity checks, printed and saved: level 0 must change nothing; the share of values hit must
-match the request; clean scores must equal the ones in metrics.csv (models load correctly).
+match the request; clean scores must equal the ones in metrics.csv (models load correctly);
+with --filter, the filter must remove nothing from the clean data (filtered models are always
+compared with filtered clean data).
 A histogram of one variable before/after the spikes is saved, and a summary table (change
 at the strongest level, mean of the tasks) for slides. Aggregate outputs only.
 """
@@ -444,6 +446,12 @@ def main(argv=None) -> None:
 
     # --- clean ---------------------------------------------------------------------------
     p0 = predict(th)
+    # with --filter, filtered models are compared with filtered clean data (on a dataset built
+    # by build_dataset the filter removes nothing from clean data: checked below)
+    p0f, removed_clean = p0, None
+    if a.filter:
+        th_f, removed_clean = plausibility_filter(th, cfg)
+        p0f = p0 if removed_clean == 0 else predict(th_f)
     clean_rows = []
     for (t, k), pr in p0.items():
         r = _Ranked(rows[t]["y"].to_numpy(), pr)()
@@ -469,13 +477,14 @@ def main(argv=None) -> None:
     # --- corrupted -----------------------------------------------------------------------
     draws, checks, hist = {}, [], []
 
-    def score(p1: dict, aff, exp, lev, seed, suffix=""):
+    def score(p1: dict, aff, exp, lev, seed, suffix="", base=None):
+        base = p0 if base is None else base
         for (t, k), pr in p1.items():
             y = rows[t]["y"].to_numpy()
             g = rows[t]["subject_id"].to_numpy()
             a_t = aff[pos[t]]
             for rows_name, sel in (("all", np.ones(len(y), bool)), ("affected", a_t)):
-                r = paired(y[sel], p0[t, k][sel], pr[sel], g[sel], a.bootstrap, seed)
+                r = paired(y[sel], base[t, k][sel], pr[sel], g[sel], a.bootstrap, seed)
                 draws.setdefault((exp, lev, t, k + suffix, rows_name), []).append(
                     (r, int(sel.sum()), int(y[sel].sum())))
 
@@ -503,8 +512,8 @@ def main(argv=None) -> None:
                 removed = None
                 if a.filter and spec.get("filterable"):
                     filtered, removed = plausibility_filter(res.data, cfg)
-                    p1f = p1 if removed == 0 else predict(filtered)
-                    score(p1f, aff, exp, lev, seed, FILTER)
+                    p1f = p1 if removed == 0 and removed_clean == 0 else predict(filtered)
+                    score(p1f, aff, exp, lev, seed, FILTER, base=p0f)
                 checks.append({"experiment": exp, "level": lev, "seed": seed,
                                "observed_values": observed, "values_hit": hit,
                                "share_hit": hit / max(observed, 1), "requested_share": target,
@@ -514,7 +523,7 @@ def main(argv=None) -> None:
                     hist.append((f"{spec['title'].split('(')[0].strip()}: {spec['param']}={lev}",
                                  th[a.hist_variable].dropna().to_numpy(),
                                  res.data[a.hist_variable].dropna().to_numpy()))
-                share = f"{hit / max(observed, 1):.1%} of values hit"
+                share = f"cells changed = {hit / max(observed, 1):.1%} of observed values"
                 if target is not None:
                     share += f" (requested {target:.0%})"
                 if removed is not None:
@@ -548,6 +557,9 @@ def main(argv=None) -> None:
         tol = np.maximum(0.005, 3 * np.sqrt(q * (1 - q) / fr.observed_values.clip(lower=1)))
         print(f"SANITY share of values hit vs requested: largest gap {gap.max():.2%} -> "
               f"{'OK' if (gap <= tol).all() else 'CHECK'}")
+    if removed_clean is not None:
+        print(f"SANITY plausibility filter on clean data: {removed_clean} values removed -> "
+              f"{'OK' if removed_clean == 0 else 'CHECK (clean data has out-of-range values; filtered models are compared with filtered clean data)'}")
     if worst_saved is not None:
         print(f"SANITY clean AUROC vs metrics.csv: largest gap {worst_saved:.1e} -> "
               f"{'OK' if worst_saved < 1e-6 else 'CHECK (models or data differ from training)'}")
