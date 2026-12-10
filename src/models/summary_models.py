@@ -61,6 +61,13 @@ class LogisticModel(Model):
         self.iterative = (iterative_rows, iterative_neighbours, iterative_rounds)
         self.imputer = None
 
+    def __setstate__(self, state):
+        # models saved before `median` was renamed `fill` (and before the iterative imputer)
+        if "median" in state:
+            state["fill"] = state.pop("median")
+        state.setdefault("imputer", None)
+        self.__dict__.update(state)
+
     def _prepare(self, X):
         n = X.shape[1]
         Z = np.empty((len(X), n + len(self.flag_cols)), dtype=np.float32)
