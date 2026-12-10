@@ -1,4 +1,7 @@
-"""Logistic regression, LightGBM and EBM with the same fit / predict interface."""
+"""Logistic regression, LightGBM and EBM, the built-in models (contract: registry.Model).
+
+New models go in src/models/plugins/ (docs/adding-a-model.md); these stay here because the
+saved bundles refer to this module."""
 from __future__ import annotations
 
 import contextlib
@@ -10,6 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
 
 from src.models.imputation import fill_values
+from src.models.registry import Model, register
 
 
 def n_cpus() -> int:
@@ -34,7 +38,8 @@ def _one_blas_thread():
         return contextlib.nullcontext()
 
 
-class LogisticModel:
+@register("lr")
+class LogisticModel(Model):
     """Imputation, missing flags, standardisation, then L2 logistic regression.
 
     imputation: median_flags (default) = training median + a 0/1 "missing" column per
@@ -62,8 +67,7 @@ class LogisticModel:
         for a in range(0, len(X), 100_000):  # in slices to save memory
             x, z = X[a:a + 100_000], Z[a:a + 100_000]
             nan = np.isnan(x)
-            imputer = getattr(self, "imputer", None)  # older saved models have none
-            z[:, :n] = self._impute(x) if imputer is not None else np.where(nan, self.median, x)
+            z[:, :n] = self._impute(x) if self.imputer is not None else np.where(nan, self.fill, x)
             z[:, n:] = nan[:, self.flag_cols]
             z -= self.mean
             z /= self.sd
@@ -79,7 +83,7 @@ class LogisticModel:
             self.flag_cols = np.array([], dtype=int)
         n = X.shape[1]
         k = n + len(self.flag_cols)
-        self.median = np.zeros(n, np.float32)
+        self.fill = np.zeros(n, np.float32)  # value put in place of NaN, per feature
         self.mean, self.sd = np.zeros(k, np.float32), np.ones(k, np.float32)
         if self.imputation == "iterative":
             sub = self._fit_imputer(X)
@@ -87,15 +91,15 @@ class LogisticModel:
             col = X[:, i].astype(np.float64)
             ok = ~np.isnan(col)
             if ok.any():
-                self.median[i] = np.median(col[ok])
+                self.fill[i] = np.median(col[ok])
             if self.imputation == "normal":
                 normal = fill_values(names[i:i + 1], "normal")[0]
                 if not np.isnan(normal):
-                    self.median[i] = normal  # the fill value (named median for history)
+                    self.fill[i] = normal
             if self.imputation == "iterative":
                 col = sub[:, i]  # scaled on the imputed subsample
             else:
-                col[~ok] = self.median[i]
+                col[~ok] = self.fill[i]
             self._scale(i, col)
         for j, i in enumerate(self.flag_cols):
             self._scale(n + j, np.isnan(X[:, i]).astype(np.float64))
@@ -134,7 +138,10 @@ class LogisticModel:
         return self._impute(sub)
 
     def _zero_empty(self, x):
-        x = x.copy()
+        """Input of the imputer: never-observed columns set to 0, in float64. In float32 its
+        regressions diverge on real features (mixed scales, near-copies of a variable): on the
+        MIMIC-IV demo the imputed values reached 1e20 in two rounds, then NaN."""
+        x = x.astype(np.float64)
         x[:, self.empty] = np.nan_to_num(x[:, self.empty])
         return x
 
@@ -155,12 +162,14 @@ class LogisticModel:
         Z = self._prepare(X)
         return {C: m.predict_proba(Z)[:, 1] for C, m in self.candidates.items()}
 
+    def learning_curve(self) -> list:
+        return [("C", C, l) for C, l in self.tuning_loss.items()]
 
-class LightGBMModel:
+
+@register("lightgbm")
+class LightGBMModel(Model):
     """imputation: none (default) = NaN is handled by LightGBM itself; median = NaN replaced
     by the training median first (to compare with the native handling)."""
-
-    imputation = "none"  # models saved before the option existed have no attribute
 
     def __init__(self, early_stopping_rounds=50, seed=0, imputation="none", **params):
         if imputation not in ("none", "median"):
@@ -183,7 +192,7 @@ class LightGBMModel:
             X, X_val = self._fill(X), self._fill(X_val)
         self.model = lgb.LGBMClassifier(objective="binary", random_state=self.seed, verbose=-1,
                                         **{"n_jobs": n_cpus(), **self.params})
-        self.model.fit(X, y, sample_weight=w, eval_set=[(X_val, y_val)],
+        self.model.fit(X, y, sample_weight=w, eval_X=(X_val,), eval_y=(y_val,),
                        eval_sample_weight=None if w_val is None else [w_val],
                        eval_metric="binary_logloss",
                        callbacks=[lgb.early_stopping(self.early, verbose=False)])
@@ -193,8 +202,14 @@ class LightGBMModel:
     def predict(self, X):
         return self.model.predict_proba(self._fill(X))[:, 1]
 
+    def learning_curve(self) -> list:
+        ev = getattr(self.model, "evals_result_", None) or {}
+        losses = next(iter(ev.values()), {}).get("binary_logloss", [])
+        return [("trees", i + 1, l) for i, l in enumerate(losses)]
 
-class EBMModel:
+
+@register("ebm")
+class EBMModel(Model):
     def __init__(self, max_train_rows=None, outer_bags=4, validation_size=0.15, seed=0, **params):
         self.max_train_rows, self.outer_bags = max_train_rows, outer_bags
         self.validation_size, self.seed, self.params = validation_size, seed, params
@@ -237,18 +252,3 @@ class EBMModel:
     def predict(self, X):
         return self.model.predict_proba(X[:, self.used])[:, 1]
 
-
-MODELS = {"lr": LogisticModel, "lightgbm": LightGBMModel, "ebm": EBMModel,
-          # imputation variants (settings in configs/models.yaml), compared in
-          # src.evaluation.robustness; not trained by default
-          "lr_median": LogisticModel, "lr_normal": LogisticModel, "lightgbm_median": LightGBMModel,
-          "lr_iterative": LogisticModel, "lr_masked": LogisticModel,
-          "lightgbm_masked": LightGBMModel}
-
-# settings used by the training loop, not by the model itself
-TRAINING_SETTINGS = ("mask_missing",)
-
-
-def make_model(name: str, settings: dict, seed: int = 0):
-    settings = {k: v for k, v in settings.items() if k not in TRAINING_SETTINGS}
-    return MODELS[name](seed=seed, **settings)

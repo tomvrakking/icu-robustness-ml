@@ -9,6 +9,7 @@ patients kept out of fitting, so validation stays clean for reporting.
 from __future__ import annotations
 
 import argparse
+import shutil
 import time
 from pathlib import Path
 
@@ -17,55 +18,11 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from src.config import REPO_ROOT, DataConfig
+from src.config import DEFAULT_MODEL_CONFIG, load_model_config
+from src.data.dataset import Dataset, cap_rows
 from src.evaluation.metrics import evaluate, reliability
-from src.features.hold import hold_values, lab_hold
-from src.features.summary import StaticEncoder, build_features, feature_names
-from src.models.summary_models import MODELS, make_model
-
-DEFAULT_MODEL_CONFIG = REPO_ROOT / "configs" / "models.yaml"
-
-
-class Dataset:
-    """Tables written by build_dataset."""
-
-    def __init__(self, path: Path):
-        path = Path(path)
-        self.cfg = DataConfig(yaml.safe_load((path / "data_config.yaml").read_text()))
-        self.cfg.check()
-        self.hourly = pd.read_parquet(path / "hourly.parquet")
-        self.labels = pd.read_parquet(path / "labels.parquet")
-        self.static = pd.read_parquet(path / "static.parquet")
-        self.split = pd.read_parquet(path / "split.parquet")
-        if (self.split.groupby("subject_id")["split"].nunique() > 1).any():
-            raise ValueError("a patient is in more than one split")
-        self.variables = [v for v in self.cfg.dynamic_variables if v in self.hourly]
-
-    def rows(self, task: str, part: str, weighting: str = "none") -> pd.DataFrame:
-        """At-risk prediction times of one split, with label y and weight w."""
-        sp = self.split[self.split["split"] == part]
-        d = self.labels[["stay_id", "pred_hour", task]].dropna().merge(
-            sp[["stay_id", "subject_id"]], on="stay_id", how="inner")
-        d = d.rename(columns={task: "y"}).reset_index(drop=True)
-        d["w"] = row_weights(d["stay_id"], weighting)
-        return d
-
-
-def row_weights(stay_id: pd.Series, weighting: str) -> np.ndarray:
-    if weighting in (None, "none"):
-        return np.ones(len(stay_id))
-    if weighting != "stay":
-        raise ValueError(f"weighting must be 'stay' or 'none', not {weighting!r}")
-    w = 1.0 / stay_id.map(stay_id.value_counts()).to_numpy(dtype=float)
-    return w / w.mean() if len(w) else w
-
-
-def cap_rows(d: pd.DataFrame, n, seed: int) -> pd.DataFrame:
-    """Random subset of at most n rows."""
-    if n is None or len(d) <= n:
-        return d
-    keep = np.sort(np.random.default_rng(seed).choice(len(d), int(n), replace=False))
-    return d.iloc[keep].reset_index(drop=True)
+from src.features.featurizer import Featurizer
+from src.models.registry import check_names, make_model, model_names
 
 
 def tuning_patients(ds: Dataset, frac, seed: int) -> set:
@@ -79,7 +36,7 @@ def tuning_patients(ds: Dataset, frac, seed: int) -> set:
 
 def fit_and_tuning_rows(ds: Dataset, task: str, mcfg: dict, seed: int) -> tuple:
     """(fit rows, tuning rows) of a task, both capped. Without tuning_patients the
-    validation split is used for tuning (old behaviour)."""
+    validation split is used for tuning."""
     t, weighting = mcfg["training"], mcfg.get("weighting", "none")
     tr = ds.rows(task, "train", weighting)
     held = tuning_patients(ds, t.get("tuning_patients"), seed)
@@ -94,32 +51,9 @@ def fit_and_tuning_rows(ds: Dataset, task: str, mcfg: dict, seed: int) -> tuple:
 
 def model_settings(mcfg: dict, name: str, task: str) -> dict:
     """Settings of a model, with the overrides of `per_task[task]` applied."""
-    s = dict(mcfg["models"][name])
+    s = dict(mcfg["models"][name] or {})  # an empty block = the model's defaults
     s.update((s.pop("per_task", None) or {}).get(task, {}))
     return s
-
-
-class Featurizer:
-    """Builds the feature matrix (hourly can be a corrupted table)."""
-
-    def __init__(self, ds: Dataset, settings: dict, chunk_stays: int):
-        self.settings, self.chunk_stays, self.variables = settings, chunk_stays, ds.variables
-        self.labs = [v for v in ds.cfg.labs if v in ds.variables]
-        train = ds.split.loc[ds.split["split"] == "train", "stay_id"]
-        self.encoder = StaticEncoder().fit(ds.static[ds.static["stay_id"].isin(train)])
-        self.names = feature_names(self.variables, settings) + self.encoder.names
-
-    def __call__(self, hourly: pd.DataFrame, static: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
-        st = self.encoder.transform(static, rows["stay_id"].to_numpy())
-        hold = self.settings.get("lab_hold_hours")
-        return build_features(hourly, rows, self.variables, self.settings, st, self.chunk_stays,
-                              hold_hours={v: hold for v in self.labs} if hold else None)
-
-    def grid(self, hourly: pd.DataFrame) -> pd.DataFrame:
-        """Hourly grid with labs visible for grid_lab_hold_hours (input of sequence models;
-        null = off, the grid is returned unchanged)."""
-        return hold_values(hourly, lab_hold(self.variables, self.labs,
-                                            self.settings.get("grid_lab_hold_hours")))
 
 
 def masked_hourly(ds: Dataset, stay_ids, setting: dict, seed: int) -> pd.DataFrame:
@@ -138,16 +72,6 @@ def masked_hourly(ds: Dataset, stay_ids, setting: dict, seed: int) -> pd.DataFra
             part = h[h["stay_id"].isin(ids)]
             parts.append(random_missing(part, frac, seed=seed + i, cfg=ds.cfg).data[h.columns])
     return pd.concat(parts, ignore_index=True).sort_values(["stay_id", "hour"], ignore_index=True)
-
-
-def learning_curve(model) -> list:
-    """(kind, x, tuning log loss): per C for LR, per tree for LightGBM, none for EBM."""
-    if hasattr(model, "tuning_loss"):
-        return [("C", C, l) for C, l in model.tuning_loss.items()]
-    ev = getattr(getattr(model, "model", None), "evals_result_", None)
-    if ev:
-        return [("trees", i + 1, l) for i, l in enumerate(next(iter(ev.values()))["binary_logloss"])]
-    return []
 
 
 def training_info(task, name, seed, settings, model, n_fit, n_tune, n_features, seconds) -> dict:
@@ -170,6 +94,19 @@ def predict_rows(ds: Dataset, feat: Featurizer, rows: pd.DataFrame, models: dict
     return out
 
 
+def skip_reason(tr: pd.DataFrame, tune: pd.DataFrame, val: pd.DataFrame, min_patients: int):
+    """Why a task cannot be trained and scored (None if it can): too few training patients
+    with an event to fit and early-stop by patient, or no event to tune or score on."""
+    n = tr.loc[tr["y"] == 1, "subject_id"].nunique()
+    if n < min_patients:
+        return f"{n} training patients with an event (need {min_patients})"
+    if not (tune["y"] == 1).any():
+        return "no event in the tuning rows"
+    if not (val["y"] == 1).any():
+        return "no event in the validation rows"
+    return None
+
+
 def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test: bool) -> pd.DataFrame:
     out.mkdir(parents=True, exist_ok=True)
     (out / "models_config.yaml").write_text(yaml.safe_dump(mcfg, sort_keys=False))
@@ -180,8 +117,13 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
     results, rel, info, curves = [], [], [], []
     for task in tasks:
         tr, tune = fit_and_tuning_rows(ds, task, mcfg, seed)
-        if tr["y"].nunique() < 2 or tune["y"].nunique() < 2:
-            print(f"{task}: skipped, training or tuning rows have no events")
+        why = skip_reason(tr, tune, ds.rows(task, "val", weighting),
+                          mcfg["training"].get("min_event_patients", 5))
+        if why:
+            print(f"{task}: SKIPPED, {why}", flush=True)
+            if (out / task).exists():  # models of an earlier run here would be read as this run's
+                shutil.rmtree(out / task)
+                print(f"  removed the {task} models of an earlier run in {out}", flush=True)
             continue
         t0 = time.time()
         X, Xv = feat(ds.hourly, ds.static, tr), feat(ds.hourly, ds.static, tune)
@@ -208,7 +150,7 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
             info.append(training_info(task, name, seed, settings, model, len(tr), len(tune),
                                       X.shape[1], time.time() - t0))
             curves += [{"task": task, "model": name, "seed": seed, "x_kind": k, "x": x,
-                        "tuning_log_loss": l} for k, x, l in learning_curve(model)]
+                        "tuning_log_loss": l} for k, x, l in model.learning_curve()]
             print(f"  {name:9s} trained in {time.time() - t0:.0f}s {model.info}", flush=True)
         del X, Xv, masked
         for part in ["val", "test"] if with_test else ["val"]:
@@ -230,8 +172,7 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
         pd.DataFrame(info).to_csv(out / "training_info.csv", index=False)
         pd.DataFrame(curves, columns=["task", "model", "seed", "x_kind", "x", "tuning_log_loss"]
                      ).to_csv(out / "learning_curves.csv", index=False)
-    res = pd.DataFrame(results)
-    return res
+    return pd.DataFrame(results)
 
 
 def print_results(res: pd.DataFrame) -> None:
@@ -250,7 +191,8 @@ def main() -> None:
     a.add_argument("--data", type=Path, required=True)
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--config", type=Path, default=DEFAULT_MODEL_CONFIG)
-    a.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
+    a.add_argument("--models", nargs="+", default=None,
+                   help="model blocks of the config; all = every one (default: default_models)")
     a.add_argument("--tasks", nargs="+", default=None)
     a.add_argument("--test", action="store_true", help="also score the test set")
     a.add_argument("--lab-hold-hours", type=int, default=None, metavar="HOURS",
@@ -258,6 +200,7 @@ def main() -> None:
                         "default from the models config)")
     a.add_argument("--seed", type=int, default=None,
                    help="changes row subsets, tuning patients and model seeds (default from config)")
+    a.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
     a.add_argument("--max-train-rows", default=None, metavar="N|all",
                    help="training rows per task (all = no cap; default from config)")
     a.add_argument("--trajectory", action="store_true",
@@ -269,7 +212,7 @@ def main() -> None:
     unknown = set(tasks) - set(ds.cfg.label_columns)
     if unknown:
         raise SystemExit(f"unknown tasks {sorted(unknown)}; known: {ds.cfg.label_columns}")
-    mcfg = yaml.safe_load(a.config.read_text())
+    mcfg = load_model_config(a.config, a.profile)
     set_lab_hold(mcfg, a.lab_hold_hours)
     if a.seed is not None:
         mcfg["seed"] = a.seed
@@ -277,12 +220,15 @@ def main() -> None:
         mcfg["training"]["max_train_rows"] = None if a.max_train_rows == "all" else int(a.max_train_rows)
     if a.trajectory:
         mcfg["features"]["trajectory"] = "default"
-    res = run(ds, mcfg, a.out, a.models, tasks, a.test)
+    models = model_names(mcfg, a.models)
+    try:
+        check_names(mcfg, models)
+    except (ValueError, KeyError) as e:
+        raise SystemExit(str(e)) from None
+    res = run(ds, mcfg, a.out, models, tasks, a.test)
     print_results(res)
     print("->", a.out)
 
 
 if __name__ == "__main__":
-    # run through the module so saved bundles point at src.models.train, not __main__
-    from src.models.train import main
     main()

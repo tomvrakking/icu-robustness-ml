@@ -5,9 +5,10 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from src.models.summary_models import make_model
-from src.models.train import Dataset, masked_hourly, run
-from tests.test_models import MCFG, data, small  # noqa: F401  (data is a fixture)
+from src.models.registry import make_model
+from src.data.dataset import Dataset
+from src.models.train import masked_hourly, run
+from tests.helpers import MCFG, small
 
 
 def correlated(n=4000, seed=0):
@@ -22,25 +23,22 @@ def test_iterative_fill_uses_correlated_features():
     X, y, names = correlated()
     holes = X.copy()
     holes[::2, 0] = np.nan
-    m = make_model("lr_iterative", {"C": [1.0], "imputation": "iterative"}).fit(
+    m = make_model("lr", {"C": [1.0], "imputation": "iterative"}).fit(
         holes, y, holes[:500], y[:500], None, names)
     filled = m._impute(holes[::2])[:, 0]
     assert np.abs(filled - X[::2, 0]).mean() < 0.1          # median would be off by ~0.8
     assert m.flag_cols.tolist() == [0, 1, 2]                 # missing flags are kept
 
 
-def test_iterative_rows_cap_and_old_models_still_predict():
+def test_iterative_imputation_with_a_row_cap_predicts():
     X, y, names = correlated()
     X[::3, 1] = np.nan
     m = make_model("lr", {"C": [1.0], "imputation": "iterative", "iterative_rows": 500}).fit(
         X, y, X[:200], y[:200], None, names)
     assert np.isfinite(m.predict(X)).all()
-    old = make_model("lr", {"C": [1.0]}).fit(X, y, X[:200], y[:200], None, names)
-    del old.imputer                                          # as in bundles saved before
-    assert np.isfinite(old.predict(X)).all()
 
 
-def test_masked_hourly_only_removes_measured_values_of_some_stays(data):  # noqa: F811
+def test_masked_hourly_only_removes_measured_values_of_some_stays(data):
     ds = Dataset(data)
     stays = ds.split.loc[ds.split.split == "train", "stay_id"]
     setting = {"frac_stays": 0.5, "fracs": [0.5]}
@@ -57,7 +55,7 @@ def test_masked_hourly_only_removes_measured_values_of_some_stays(data):  # noqa
     assert not (a["map"].notna() & clean["map"].reset_index(drop=True).isna()).any()
 
 
-def test_masked_and_iterative_variants_train_and_reload(data, tmp_path):  # noqa: F811
+def test_masked_and_iterative_variants_train_and_reload(data, tmp_path):
     ds = Dataset(data)
     m = small()
     m["models"]["lightgbm_masked"].update(n_estimators=50)
@@ -73,3 +71,22 @@ def test_masked_and_iterative_variants_train_and_reload(data, tmp_path):  # noqa
     masked = joblib.load(tmp_path / "vaso_4h" / "lr_masked" / "bundle.joblib")["model"]
     assert not np.allclose(lr.model.coef_, masked.model.coef_)
     assert copy.deepcopy(MCFG) == MCFG
+
+
+
+def test_the_iterative_imputer_works_in_double_precision(monkeypatch):
+    # the features are float32; the imputer's regressions in float32 blew up (1e20, then
+    # NaN) on the MIMIC-IV demo, where scales differ a lot and many columns are near-copies
+    from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+    from sklearn.impute import IterativeImputer
+    seen = []
+    for name in ("fit", "transform"):
+        orig = getattr(IterativeImputer, name)
+        monkeypatch.setattr(IterativeImputer, name,
+                            lambda self, X, *a, _o=orig, **k: seen.append(X.dtype) or _o(self, X, *a, **k))
+    X, y, names = correlated()
+    X[::3, 1] = np.nan
+    m = make_model("lr", {"C": [1.0], "imputation": "iterative"}).fit(
+        X, y, X[:200], y[:200], None, names)
+    assert np.isfinite(m.predict(X)).all()
+    assert seen and set(seen) == {np.dtype(np.float64)}  # fit and every transform

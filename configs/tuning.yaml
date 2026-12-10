@@ -4,40 +4,60 @@
 
 n_bootstrap: 200
 
-features:                 # each combination is scored with LR and a default LightGBM
+features:                 # each combination is scored with the models of `score_with`
   window_hours: [12, 24, 48]
   lab_hold_hours: [4, 8, 12]
   fit_rows: 300000
-  lr_C: [0.0001, 0.001, 0.01]
+  score_with:             # model block of models.yaml: settings changed for this step
+    lr: {C: [0.0001, 0.001, 0.01]}
+    lightgbm: {learning_rate: 0.1}
 
-lr:
-  fit_rows: 1000000
-  C: [1.0e-6, 3.0e-6, 1.0e-5, 3.0e-5, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2, 0.1, 0.3, 1.0]
+# How each model block of models.yaml is searched, per task, in this order. A block without
+# an entry (a variant such as lr_masked) takes the choice of its class (lr).
+#   c_path   every C of `C` in one fit; the final runs re-pick among the chosen C and its
+#            neighbours
+#   halving  successive halving over random settings of `space`: the best third of each
+#            round goes on; the current config is always a candidate; a lower learning rate
+#            is kept if it is not worse
+#   grid     every combination of `grid` (list values from simplest to most complex)
+models:
+  lr:
+    search: c_path
+    fit_rows: 1000000
+    C: [1.0e-6, 3.0e-6, 1.0e-5, 3.0e-5, 1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2, 0.1, 0.3, 1.0]
+  lightgbm:
+    search: halving
+    candidates: 60
+    rounds: [200000, 600000, 2000000]
+    search_learning_rate: 0.1
+    final_learning_rate: 0.03
+    space:
+      num_leaves: [15, 31, 63, 127, 255]
+      min_child_samples: [50, 100, 200, 500, 1000]
+      colsample_bytree: [0.3, 0.5, 0.8]
+      subsample: [0.6, 0.8, 1.0]
+      reg_lambda: [0, 1, 5, 10]
+  ebm:
+    search: grid
+    fit_rows: 300000
+    grid:
+      interactions: [0, 10]
+      max_bins: [256, 1024]
+  # example_model:          # the skeleton src/models/plugins/example_model.py; uncomment
+  #   search: grid          # with its models.yaml block
+  #   fit_rows: 300000
+  #   grid: {some_setting: [1, 3, 10]}
 
-lightgbm:                 # successive halving: the best third of each round goes on
-  candidates: 60          # the current config is always one of them
-  rounds: [200000, 600000, 2000000]
-  search_learning_rate: 0.1
-  final_learning_rate: 0.03   # used if it is not worse than the search rate
-  space:
-    num_leaves: [15, 31, 63, 127, 255]
-    min_child_samples: [50, 100, 200, 500, 1000]
-    colsample_bytree: [0.3, 0.5, 0.8]
-    subsample: [0.6, 0.8, 1.0]
-    reg_lambda: [0, 1, 5, 10]
-
-ebm:
-  fit_rows: 300000
-  grid:
-    interactions: [0, 10]
-    max_bins: [256, 1024]
-
-recheck_rows: 600000      # the two best feature settings are compared again with tuned LightGBM
+recheck:                  # the two best feature settings compared again with a tuned model
+  model: lightgbm
+  fit_rows: 600000
 
 quick:                    # smoke test (--quick): same steps, tiny budgets
   n_bootstrap: 20
-  features: {window_hours: [12, 24], lab_hold_hours: [8], fit_rows: 20000, lr_C: [0.01]}
-  lr: {fit_rows: 20000, C: [0.001, 0.01, 0.1]}
-  lightgbm: {candidates: 4, rounds: [5000, 20000]}
-  ebm: {fit_rows: 5000, grid: {interactions: [0], max_bins: [256]}}
-  recheck_rows: 20000
+  features: {window_hours: [12, 24], lab_hold_hours: [8], fit_rows: 20000,
+             score_with: {lr: {C: [0.01]}}}
+  models:
+    lr: {fit_rows: 20000, C: [0.001, 0.01, 0.1]}
+    lightgbm: {candidates: 4, rounds: [5000, 20000]}
+    ebm: {fit_rows: 5000, grid: {interactions: [0], max_bins: [256]}}
+  recheck: {fit_rows: 20000}

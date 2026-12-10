@@ -10,9 +10,11 @@
 # Logs: data/logs/<name>_<stage>_<job id>.out. The test set is never scored.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash slurm/check_python.sh   # fail now, not inside a queued job
 
 MIMIC=data/raw/mimiciv/3.1
-MODELS="lr lightgbm ebm lr_median lr_normal lr_iterative lr_masked lightgbm_median lightgbm_masked"
+# models to train (blocks of configs/models.yaml); add one: MODELS="... my_model" bash slurm/full_run.sh
+MODELS="${MODELS:-lr lightgbm ebm lr_median lr_normal lr_iterative lr_masked lightgbm_median lightgbm_masked}"
 SEEDS=(0 1 2)
 
 stage() {

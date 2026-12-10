@@ -10,6 +10,7 @@
 # variant in data/results/<name>_improve/<variant>/ with the gain over the baseline seeds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash slurm/check_python.sh   # fail now, not inside a queued job
 
 MODELS="lr lightgbm ebm"
 SEEDS=(0 1 2)

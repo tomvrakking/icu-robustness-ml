@@ -1,0 +1,50 @@
+# Tests on invented data (no MIMIC data in CI), on the oldest and the cluster Python,
+# then the whole pipeline on the open MIMIC-IV demo.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"   # exact versions of the reported results
+            install: pip install -r requirements-lock.txt && pip install -e . --no-deps
+          - python: "3.10"   # oldest supported, newest versions allowed by pyproject.toml
+            install: pip install -r requirements.txt
+    env:
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install --upgrade pip && ${{ matrix.install }}
+      - run: python -m pytest -q
+
+  demo:
+    needs: tests
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip && pip install -r requirements-lock.txt && pip install -e . --no-deps
+      - uses: actions/cache@v6   # download the demo once, not on every run
+        with:
+          path: data/raw/mimiciv-demo/2.2
+          key: mimic-iv-demo-2.2
+      - run: make demo

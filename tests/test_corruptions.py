@@ -3,42 +3,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import load_data_config
 from src.corruption import corruptions as C
-
-CFG = load_data_config()
-
-
-def synthetic_hourly(n_stays=20, n_hours=48, seed=0):
-    rng = np.random.default_rng(seed)
-    pre = 24
-    rows = [(s, hr) for s in range(n_stays) for hr in range(-pre, n_hours)]
-    df = pd.DataFrame(rows, columns=["stay_id", "hour"])
-    for v in CFG.dynamic_variables:
-        x = rng.normal(50, 10, len(df))
-        x[rng.random(len(df)) < (0.9 if v in CFG.labs else 0.1)] = np.nan
-        df[v] = x.astype(np.float32)
-    df.loc[df.hour < 0, CFG.vitals] = np.nan
-    # flags built from readings: realistic 0/1 values
-    df["arterial_line"] = np.where(df.hour >= 0, df["sbp"].notna().astype(np.float32), np.nan)
-    df["gcs_verbal_unscorable"] = np.where(df["gcs"].notna(), (rng.random(len(df)) < 0.3) * 1.0, np.nan)
-    df["code_status"] = np.nan
-    df["inotropes"] = np.where(df.hour >= 0, 0.0, np.nan)
-    return df
-
-
-@pytest.fixture
-def hourly():
-    return synthetic_hourly()
-
-
-@pytest.fixture
-def scales(hourly):
-    return C.fit_scales(hourly)
-
-
-def sorted_(df):
-    return df.sort_values(["stay_id", "hour"]).reset_index(drop=True)
+from tests.helpers import CFG, sorted_
 
 
 # missing data

@@ -1,70 +1,93 @@
-# icu-robustness-ml
-Robustness of ML models for ICU deterioration prediction (vasopressor start, mortality) on MIMIC-IV.
+# Benchmarking time-series models for robust ICU event prediction
 
-## Quick start
+ICU data from bedside monitors, lab tests and medication systems are often incomplete or contain artefacts. Clinical prediction models, however, are usually developed on curated data. This project measures how the performance of ICU event prediction models changes when data quality degrades.
+
+On MIMIC-IV, the pipeline makes a prediction every hour of each ICU stay, using only data recorded before that hour:
+- vasopressor start within 4 h (`vaso_4h`) and within 12 h (`vaso_12h`)
+- death within 24 h (`mortality_24h`)
+
+The project has four parts:
+1. **A leakage-safe pipeline.** It builds an hourly table per stay, splits by patient, and runs leakage checks.
+2. **A framework for simulating missing and corrupted measurements.** The simulation is controlled and reproducible. It covers basic corruptions (values removed at random, monitor gaps, spikes) and clinical scenarios (SpO2 probe off, arterial line flush and offset, electrical interference, missing or late labs, fewer measurements at night, decimal and unit errors). An optional plausibility filter at test time shows how much simple cleaning recovers.
+3. **A comparison of models** on discrimination (AUROC, AUPRC) and on calibration (Brier score, reliability curves).
+4. **Robustness.** It measures the drop in performance when the corruptions are applied to held-out patients at increasing strength. Nothing is retrained for this test.
+
+So far there are three models: logistic regression, LightGBM and EBM (an explainable boosting machine). Recurrent networks and pretrained time-series foundation models (for example Chronos and TimesFM) are planned. New models and new corruptions plug in without changing the pipeline (see [Extend it](#extend-it)).
+
+## Try it in 5 minutes on the open MIMIC-IV demo
+
+The [MIMIC-IV demo](https://physionet.org/content/mimic-iv-demo/2.2/) has 100 patients and is open access, so you don't need credentialed access. You need Python 3.10 or newer.
 
 ```bash
+git clone https://github.com/tomvrakking/icu-robustness-ml.git && cd icu-robustness-ml
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python -m pytest -q tests                # runs on invented data only
-python -m notebooks.example_pipeline     # small example on one invented patient
-
-# trial on 2,000 random patients: checks the files, builds the dataset, leakage checks, models
-python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name trial --sample-patients 2000
-
-# full run (needs about 64 GB of memory; add --test only for the final results)
-python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full
-
-# retrain on an existing dataset
-python -m src.models.train --data data/processed/full --out data/results/full
-
-# tuning, then training with the chosen settings and several seeds
-python -m src.models.tune --data data/processed/full --out data/results/full_tuning
-python -m src.models.train --data data/processed/full --config data/results/full_tuning/best.yaml \
-    --seed 0 --out data/results/full_final/seed0
-python -m src.evaluation.seeds --runs data/results/full_final/seed* --before data/results/full \
-    --out data/results/full_final
-python -m src.visualization.tuning --tuning data/results/full_tuning --results data/results/full_final/seed0
-
-# all of it on Jed, in chained jobs (checks, build, tune, one job per seed, summary)
-bash slurm/full_run.sh full
-
-# then, on the same seeds: all training rows (--max-train-rows all), trend features (--trajectory), both
-bash slurm/improve_run.sh full
-
-# variants (--cache reuses the split event files of the full run)
-python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_no_treat --disable treatments --cache data/interim/full
-python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_happened --time-basis happened --cache data/interim/full
-python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full_with_outcome --enable outcome_related --cache data/interim/full
-
-# paired comparison of two runs
-python -m src.evaluation.compare --base data/results/full --other data/results/full_with_outcome
-
-# result figures, written to data/figures/results/full/
-python -m src.visualization.results --data data/processed/full --results data/results/full \
-    --compare data/results/full_with_outcome/compare_vs_full_val.csv
-
-# timelines of single stays (patient data, keep within the team)
-python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 --data data/processed/full --sample 3 --with-event vaso
+make test         # tests on invented data (~1 min)
+make demo         # downloads the demo (~8 MB), builds, trains, robustness, figures
 ```
 
-## Code
+Without `make`, run the same steps by hand:
 
-- `configs/data.yaml`: dataset settings (inputs, optional input groups, cohort, outcomes, split). `TO CONFIRM` marks open questions.
-- `configs/models.yaml`: features, training caps, hyperparameters, bootstrap. Settings are chosen on `tuning_patients` (15 % of the training patients), so validation is only used to report.
-- `configs/tuning.yaml`: search of `src/models/tune.py` (feature grid, C grid, LightGBM successive halving, EBM grid). Each choice keeps the simplest setting within one bootstrap SE of the best.
-- `src/data/extract.py`: cohort and hourly table `(stay_id, hour)`, NaN = not measured. Bin `h` holds data available in `[intime+h, intime+h+1)`; by default a record counts from when it was entered (`time_basis: entered`).
-- `src/data/partition.py`: splits the big event files per batch of stays so the build fits in memory. `src/data/check_raw.py` checks the files first.
-- `src/data/labels.py`: a prediction every hour `T >= 4` using bins `h < T`; label = event in `(T, T+H]`, NaN if not at risk.
-- `src/data/events.py`, `src/data/split.py`: event times per outcome, split by patient.
-- `src/corruption/corruptions.py`: missing data, sensor artefacts and entry errors on the hourly table.
-- `src/features/summary.py`: per variable, last value, hours since, last 24 h stats and stats since arrival. A lab's last value is dropped after `lab_hold_hours` (8 h; `--lab-hold-hours` to change it). With `trajectory` (`--trajectory`), also trends over 2 and 6 h, change from the stay's own baseline, share of hours past thresholds (MAP < 65, heart rate > 100, ...), shock index and 6 h urine and fluid totals. `src/features/hold.py` can instead keep labs visible in the hourly grid (`grid_lab_hold_hours`, off by default).
-- `src/models/`: logistic regression, LightGBM and EBM, and the training script.
-- `src/evaluation/`: metrics with patient-level bootstrap CIs, leakage checks, paired comparison of runs.
-- `src/visualization/`: result figures, tuning figures and learning curves, stay timelines.
-- `src/run_all.py`: runs everything and prints aggregates only.
+```bash
+python -m src.data.get_demo                                    # -> data/raw/mimiciv-demo/2.2
+python -m src.run_all --mimic-dir data/raw/mimiciv-demo/2.2 --name demo --profile demo
+python -m src.evaluation.robustness --data data/processed/demo --results data/results/demo --bootstrap 50
+python -m src.visualization.results --data data/processed/demo --results data/results/demo
+```
 
-Each training run also writes `training_info.csv` (chosen settings, trees, time, memory) and `learning_curves.csv` (tuning loss per tree or per C).
+The results go to these folders:
+- `data/results/demo/`: `metrics.csv`, one folder per task and model, and `robustness/` with the curves.
+- `data/figures/results/demo/`: the result figures.
 
-Choices so far: stays on vasopressors before hour 4 are excluded, deaths more than 24 h after ICU discharge count as survival, every at-risk hour has the same weight, and `outcome_related` inputs are off.
+With 100 patients the scores only show that the pipeline runs. They say nothing about the models. `mortality_24h` is skipped with a message because it has too few deaths. The whole demo takes 2 to 3 minutes on a laptop.
 
-All outputs go to `data/` (git-ignored). Never commit or share patient-level data.
+[`notebooks/walkthrough.ipynb`](notebooks/walkthrough.ipynb) walks through the same steps one at a time on the demo. It shows what each table looks like and how to add a model.
+
+## Run on the full MIMIC-IV
+
+1. Get credentialed access to [MIMIC-IV 3.1](https://physionet.org/content/mimiciv/3.1/) on PhysioNet. Put the files in `data/raw/mimiciv/3.1/` (`hosp/`, `icu/` and `SHA256SUMS.txt`).
+2. Run a trial on 2,000 patients, then the full run. The full run needs about 64 GB of memory, so it is normally done on a cluster ([docs/cluster.md](docs/cluster.md)).
+
+```bash
+python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name trial --sample-patients 2000
+python -m src.run_all --mimic-dir data/raw/mimiciv/3.1 --name full
+python -m src.evaluation.robustness --data data/processed/full --results data/results/full
+```
+
+Every step can also be run on its own: tuning, training with several seeds, comparing two runs, figures. [docs/pipeline.md](docs/pipeline.md) lists the commands and what each module does.
+
+## Extend it
+
+| To add | Do | Guide |
+|---|---|---|
+| a model | one file in `src/models/plugins/` + a block in `configs/models.yaml` | [docs/adding-a-model.md](docs/adding-a-model.md) |
+| a variant of a model (other settings) | a block with `class: lr` in `configs/models.yaml`, no code | [docs/adding-a-model.md](docs/adding-a-model.md#a-variant-without-code) |
+| a corruption | one file in `src/corruption/plugins/` + an experiment in `configs/robustness.yaml` | [docs/adding-a-corruption.md](docs/adding-a-corruption.md) |
+| an outcome (event to predict) | a function with `@event` in `src/data/events.py` + a block under `outcomes:` in `configs/data.yaml` (a new horizon is one number there) | [docs/pipeline.md](docs/pipeline.md#modules) |
+| other settings for a machine or dataset | a profile in `configs/profiles/` (`--profile name`) | [docs/configuration.md](docs/configuration.md) |
+
+Then train and score your model. Training, tuning (with an optional grid), robustness and the figures pick up the new model without other changes:
+
+```bash
+python -m src.models.train --data data/processed/demo --out data/results/demo --models lr my_model
+```
+
+The contract tests (`tests/test_model_contract.py`, `tests/test_corruption_contract.py`) check every configured model and experiment automatically.
+
+## Repository map
+
+```
+configs/        data.yaml (cohort, inputs, outcomes), models.yaml, tuning.yaml, robustness.yaml, profiles/
+src/data/       raw files -> hourly table, outcome events, labels and split; dataset loader (+ get_demo, check_raw)
+src/features/   summary features per prediction hour (featurizer, lab hold)
+src/models/     registry, built-in models, plugins/, train, tune
+src/corruption/ corruptions of the hourly table, plugins/
+src/evaluation/ metrics with patient bootstrap, robustness, seeds, comparisons, leakage checks
+src/visualization/ result, robustness, tuning and timeline figures; shared style
+slurm/          scripts for the EPFL Jed cluster
+docs/           pipeline, configuration, data, cluster, adding a model or corruption
+```
+
+## Data and privacy
+
+MIMIC-IV is credentialed data. Never commit, upload or paste patient-level data into issues, chats or AI tools. That includes rows, single predictions, and screenshots of single stays. Aggregate results are fine. Everything under `data/` is ignored by git. [docs/data.md](docs/data.md) has the details and the citations.

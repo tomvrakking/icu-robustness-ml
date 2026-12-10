@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from src.features.summary import TRAJECTORY, build_features, feature_names, trajectory_names
-from tests.test_models import MCFG, data, keys_of, small  # noqa: F401  (data is a fixture)
+from tests.helpers import MCFG, keys_of, small
 
 VARS = ["heart_rate", "sbp", "map", "spo2", "urine_output"]
 S = {**MCFG["features"], "trajectory": "default"}

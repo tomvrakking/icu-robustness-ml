@@ -23,11 +23,11 @@ from matplotlib.patches import Patch  # noqa: E402
 
 from src.config import DataConfig  # noqa: E402
 from src.data.io import read_filtered  # noqa: E402
+from src.visualization.style import (AXIS, GRID, INK, INK2, MUTED, SERIES, SURFACE,  # noqa: E402
+                                     DIVERGING as DIVERGING_COLOURS)
 
-INK, INK2, MUTED = "#0b0b0b", "#52514e", "#8a8984"
-GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
-S1, S2, S3, S7 = "#2a78d6", "#eb6834", "#1baf7a", "#6250d6"
-DIVERGING = LinearSegmentedColormap.from_list("bgr", ["#2a78d6", "#f0efec", "#e34948"])
+S1, S2, S3, S4, S7 = SERIES
+DIVERGING = LinearSegmentedColormap.from_list("bgr", DIVERGING_COLOURS)
 
 VITAL_PANELS = [  # (title, [(column, label, colour)])
     ("Heart rate (bpm)", [("heart_rate", "HR", S1)]),
@@ -38,7 +38,6 @@ VITAL_PANELS = [  # (title, [(column, label, colour)])
     ("GCS (3-15)", [("gcs", "GCS", S1)]),
     ("Urine output (mL per hour)", [("urine_output", "urine", S1)]),
 ]
-S4 = "#eda100"
 TREATMENT_COLOURS = {"vasopressor": S2, "sedation": S7, "dialysis": S3, "inotropes": S4,
                      "arterial_line": MUTED, "ventilated": S1}
 
