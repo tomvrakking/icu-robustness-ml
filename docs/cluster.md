@@ -26,6 +26,7 @@ Models saved before that merge do not load with the current code: train them aga
 bash slurm/full_run.sh full            # all stages, chained: checks, build, tune, final seeds, summary
 bash slurm/full_run.sh full tune       # start again from a stage
 MODELS="lr lightgbm ebm my_model" bash slurm/full_run.sh full   # other models
+bash slurm/improve_run.sh full         # after full_run: same seeds with all training rows, trend features, both
 sbatch --job-name=x slurm/jed.sbatch python -m src.models.train ...  # any single command
 squeue -u $USER                        # running jobs
 tail -f data/logs/full_build_<job id>.out

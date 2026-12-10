@@ -17,6 +17,7 @@ features:
   indicators: true       # hours since last value and counts
   lab_hold_hours: 8      # summary features: a lab's last value (and hours since) is missing after this; 0 = no limit
   grid_lab_hold_hours: null  # hourly grid (Featurizer.grid): labs stay visible this long; null = off, 0 = no limit
+  trajectory: null       # trend, threshold and index features: null = off, default = TRAJECTORY in src/features/summary.py
 
 training:
   max_train_rows: 2000000   # random subset per task; null = all
