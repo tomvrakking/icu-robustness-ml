@@ -135,6 +135,7 @@ def test_clinical_scenarios_with_plausibility_filter(trained, capsys):
                      "--bootstrap", "5", "--hist-variable", "map", "--out", str(root / "clin")])
     printed = capsys.readouterr().out
     assert "PROBLEM" not in printed and printed.count("-> OK") >= 2
+    assert "SANITY plausibility filter on clean data: 0 values removed -> OK" in printed
     res = pd.read_csv(root / "clin" / "robustness_val.csv")
     assert set(robustness.GROUPS["clinical"]) <= set(res.experiment)
     zero = res[(res.level == 0) & (res.rows == "all")]
@@ -172,3 +173,22 @@ def test_experiment_groups_and_night_skip(trained, capsys):
     assert "night_sparse skipped" in capsys.readouterr().out
     res = pd.read_csv(root / "night" / "robustness_val.csv")
     assert set(res.experiment) == {"lab_delay"}
+
+
+def test_filtered_models_are_compared_with_filtered_clean_data(trained, tmp_path, capsys):
+    """If clean data had out-of-range values, level 0 must still show no change for +filter."""
+    root, data = trained
+    import shutil
+    d2 = tmp_path / "data_dirty"
+    shutil.copytree(data, d2)
+    h = pd.read_parquet(d2 / "hourly.parquet")
+    h.loc[h.index[::50], "map"] = 999.0          # out of range [0, 250]
+    h.to_parquet(d2 / "hourly.parquet", index=False)
+    robustness.main(["--data", str(d2), "--results", str(root / "res"), "--models", "lr",
+                     "--experiments", "spike_size", "--filter", "--bootstrap", "3",
+                     "--out", str(tmp_path / "o")])
+    printed = capsys.readouterr().out
+    assert "SANITY plausibility filter on clean data" in printed and "CHECK" in printed
+    res = pd.read_csv(tmp_path / "o" / "robustness_val.csv")
+    zero = res[(res.level == 0) & (res.rows == "all")]
+    assert np.allclose(zero[["auroc_delta", "auprc_delta"]], 0, atol=1e-12)

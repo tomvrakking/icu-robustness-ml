@@ -43,7 +43,9 @@ rows, with a paired patient-level bootstrap. With --seeds N each setting is redr
 the point is the mean change and the interval pools the bootstrap replicates of all draws.
 
 Sanity checks, printed and saved: level 0 must change nothing; the share of values hit must
-match the request; clean scores must equal the ones in metrics.csv (models load correctly).
+match the request; clean scores must equal the ones in metrics.csv (models load correctly);
+with --filter, the filter must remove nothing from the clean data (filtered models are always
+compared with filtered clean data).
 A histogram of one variable before/after the spikes is saved, and a summary table (change
 in AUPRC at the strongest level, mean of the tasks). Aggregate outputs only.
 """
@@ -69,6 +71,7 @@ from src.models.registry import display_order
 from src.visualization.robustness import plot_histograms, plot_pages
 
 METRICS = ("auroc", "auprc")
+CLEAN = "clean"  # experiment name of the check row of the filter on clean data
 DEFAULT_ROBUSTNESS_CONFIG = REPO_ROOT / "configs" / "robustness.yaml"
 
 
@@ -317,12 +320,20 @@ def gap_to_saved_metrics(clean: pd.DataFrame, results: list, split: str):
     return float((m["auroc"] - m["auroc_saved"]).abs().max()) if len(m) else None
 
 
+def filter_clean(panel: Panel, p0: dict) -> tuple:
+    """Clean predictions after the plausibility filter, and how many clean values it removed
+    (0 on a dataset built by build_dataset: then the clean predictions are reused)."""
+    filtered, removed = plausibility_filter(panel.hourly, panel.ds.cfg)
+    return (p0 if removed == 0 else panel.predict(filtered)), removed
+
+
 def score_corrupted(panel: Panel, p0: dict, exp: str, spec: dict, level, seed: int,
-                    n_boot: int, use_filter: bool = False) -> tuple:
+                    n_boot: int, p0_filtered: dict = None) -> tuple:
     """One corruption draw: {(task, model, rows): (paired result, n rows, n events)} for all
-    and affected rows, the check row (share of values hit), and the CorruptionResult. With
-    use_filter and a `filterable` experiment, the models are also scored after the
-    plausibility filter, as "<model>+filter"."""
+    and affected rows, the check row (share of values hit), and the CorruptionResult. Given
+    p0_filtered (clean predictions after the filter) and a `filterable` experiment, the models
+    are also scored after the plausibility filter, as "<model>+filter", against filtered
+    clean data."""
     kw = corruption_kwargs(spec, level, panel.sets, panel.context)
     res = apply(panel.hourly, spec["corruption"], seed=seed, cfg=panel.ds.cfg, **kw)
     tcols = [c for c in res.mask.columns if c in panel.values]
@@ -331,21 +342,22 @@ def score_corrupted(panel: Panel, p0: dict, exp: str, spec: dict, level, seed: i
     aff = affected_rows(res, panel.keys, panel.window)
     out = {}
 
-    def score(p1: dict, suffix: str = "") -> None:
+    def score(p1: dict, base: dict, suffix: str = "") -> None:
         for (t, k), pr in p1.items():
             y, g = panel.rows[t]["y"].to_numpy(), panel.rows[t]["subject_id"].to_numpy()
             for rows_name, sel in (("all", np.ones(len(y), bool)),
                                    ("affected", aff[panel.pos[t]])):
                 out[t, k + suffix, rows_name] = (
-                    paired(y[sel], p0[t, k][sel], pr[sel], g[sel], n_boot, seed),
+                    paired(y[sel], base[t, k][sel], pr[sel], g[sel], n_boot, seed),
                     int(sel.sum()), int(y[sel].sum()))
 
     p1 = panel.predict(res.data)
-    score(p1)
+    score(p1, p0)
     removed = None
-    if use_filter and spec.get("filterable"):
+    if p0_filtered is not None and spec.get("filterable"):
         filtered, removed = plausibility_filter(res.data, panel.ds.cfg)
-        score(p1 if removed == 0 else panel.predict(filtered), FILTERED)
+        reuse = removed == 0 and p0_filtered is p0
+        score(p1 if reuse else panel.predict(filtered), p0_filtered, FILTERED)
     check = {"experiment": exp, "level": level, "seed": seed, "observed_values": observed,
              "values_hit": hit, "share_hit": hit / max(observed, 1),
              "requested_share": kw.get("frac") if spec.get("check_share") else None,
@@ -362,13 +374,17 @@ def run_experiments(panel: Panel, experiments: dict, seeds: int = 1, n_boot: int
     print("clean scores:")
     print(clean.round(3).to_string(index=False), flush=True)
     draws, checks, hist = {}, [], []
+    p0f = None
+    if use_filter:
+        p0f, removed = filter_clean(panel, p0)
+        checks.append({"experiment": CLEAN, "level": 0, "removed_by_filter": removed})
     ref = display_order(panel.models)[0]  # model whose changes are printed while running
     for exp, spec in experiments.items():
         for lev in spec["levels"]:
             for s in range(1 if lev == 0 else seeds):
                 t1 = time.time()
                 scored, check, res, affected = score_corrupted(panel, p0, exp, spec, lev,
-                                                               seed + s, n_boot, use_filter)
+                                                               seed + s, n_boot, p0f)
                 checks.append(check)
                 for (t, k, rn), d in scored.items():
                     draws.setdefault((exp, lev, t, k, rn), []).append(d)
@@ -387,7 +403,7 @@ def run_experiments(panel: Panel, experiments: dict, seeds: int = 1, n_boot: int
 
 
 def _report(exp, spec, lev, seed, check, affected, draws, tasks, ref, t1) -> None:
-    share = f"{check['share_hit']:.1%} of values hit"
+    share = f"cells changed = {check['share_hit']:.1%} of observed values"
     if check["requested_share"] is not None:
         share += f" (requested {check['requested_share']:.0%})"
     if check["removed_by_filter"] is not None:
@@ -410,7 +426,8 @@ def sanity_checks(res: pd.DataFrame, checks: pd.DataFrame, worst_saved=None) -> 
         if len(zero) else 0.0
     print(f"SANITY level 0 (no corruption): largest change = {worst:.2e} -> "
           f"{'OK' if worst < 1e-9 else 'PROBLEM: corrupting nothing changed the predictions'}")
-    fr = checks[checks.requested_share.notna() & (checks.level != 0)]
+    fr = checks[(checks.experiment != CLEAN) & checks.requested_share.notna()
+                & (checks.level != 0)]
     if len(fr):
         gap = (fr.share_hit - fr.requested_share).abs()
         # allowed: 3 binomial SDs (random draw), at least 0.5 percentage point
@@ -418,6 +435,9 @@ def sanity_checks(res: pd.DataFrame, checks: pd.DataFrame, worst_saved=None) -> 
         tol = np.maximum(0.005, 3 * np.sqrt(q * (1 - q) / fr.observed_values.clip(lower=1)))
         print(f"SANITY share of values hit vs requested: largest gap {gap.max():.2%} -> "
               f"{'OK' if (gap <= tol).all() else 'CHECK'}")
+    for n in checks.loc[checks.experiment == CLEAN, "removed_by_filter"]:
+        print(f"SANITY plausibility filter on clean data: {int(n)} values removed -> "
+              f"{'OK' if n == 0 else 'CHECK (clean data has out-of-range values; filtered models are compared with filtered clean data)'}")
     if worst_saved is not None:
         print(f"SANITY clean AUROC vs metrics.csv: largest gap {worst_saved:.1e} -> "
               f"{'OK' if worst_saved < 1e-6 else 'CHECK (models or data differ from training)'}")
