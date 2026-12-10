@@ -2,6 +2,13 @@
 
 Per variable: __last, __since, __w<stat> (last window_hours) and __h<stat> (since arrival).
 NaN = never measured. With a hold, __last and __since are NaN once the value is older than it.
+
+With `trajectory` ("default" = TRAJECTORY, or a dict overriding it), extra features describe
+the recent course: __trend<k>h (mean of the last k h minus mean of the k h before),
+__vsbase (mean of the last 2 h minus the mean since arrival), __below/__above (share of the
+measured hours past a threshold in the last threshold_hours), shock_index_2h (heart rate /
+systolic pressure, 2 h means) and __sum<k>h (total over the last k h, e.g. urine output).
+Means over hours rather than single values, so one artefact moves them less.
 """
 from __future__ import annotations
 
@@ -13,6 +20,42 @@ import pandas as pd
 WINDOW_STATS = ("mean", "min", "max", "count", "delta")
 HISTORY_STATS = ("mean", "min", "max", "count")
 TIME_FEATURES = ["icu_hour", "hours_since_arrival"]
+TRAJECTORY = {
+    "trend_variables": ["heart_rate", "sbp", "map", "resp_rate", "spo2"],
+    "trend_hours": [2, 6],
+    "baseline_hours": 2,
+    "threshold_hours": 6,
+    "below": {"map": 65, "sbp": 90, "spo2": 92},
+    "above": {"heart_rate": 100, "resp_rate": 22},
+    "sum_hours": 6,
+    "sums": ["urine_output", "fluids_in"],
+}
+
+
+def trajectory_settings(s: dict) -> Optional[dict]:
+    t = s.get("trajectory")
+    if not t:
+        return None
+    if t == "default":
+        return dict(TRAJECTORY)
+    if not isinstance(t, dict) or set(t) - set(TRAJECTORY):
+        raise ValueError(f"trajectory must be null, 'default' or a dict with keys {sorted(TRAJECTORY)}")
+    return {**TRAJECTORY, **t}
+
+
+def trajectory_names(variables: list, s: dict) -> List[str]:
+    t = trajectory_settings(s)
+    if t is None:
+        return []
+    v, h = set(variables), t["threshold_hours"]
+    names = [n for x in t["trend_variables"] if x in v
+             for n in [f"{x}__trend{k}h" for k in t["trend_hours"]] + [f"{x}__vsbase"]]
+    names += [f"{x}__below{thr:g}_{h}h" for x, thr in t["below"].items() if x in v]
+    names += [f"{x}__above{thr:g}_{h}h" for x, thr in t["above"].items() if x in v]
+    if {"heart_rate", "sbp"} <= v:
+        names.append("shock_index_2h")
+    names += [f"{x}__sum{t['sum_hours']}h" for x in t["sums"] if x in v]
+    return names
 
 
 def check_settings(s: dict) -> None:
@@ -27,6 +70,10 @@ def check_settings(s: dict) -> None:
     hold = s.get("lab_hold_hours")
     if hold is not None and hold < 0:
         raise ValueError("lab_hold_hours must be 0 (no hold) or more")
+    t = trajectory_settings(s)
+    if t is not None and min([t["baseline_hours"], t["threshold_hours"], t["sum_hours"],
+                              *t["trend_hours"]]) < 1:
+        raise ValueError("trajectory hours must be at least 1")
 
 
 def _stats(s: dict) -> tuple:
@@ -44,7 +91,8 @@ def variable_feature_names(var: str, s: dict) -> List[str]:
 
 
 def feature_names(variables: list, s: dict) -> List[str]:
-    return TIME_FEATURES + [n for v in variables for n in variable_feature_names(v, s)]
+    return (TIME_FEATURES + [n for v in variables for n in variable_feature_names(v, s)]
+            + trajectory_names(variables, s))
 
 
 # Helpers below only look backward. `pos` is the row number within the stay.
@@ -81,6 +129,49 @@ def _cumulative(x: np.ndarray, pos: np.ndarray) -> np.ndarray:
 def _running(values: pd.Series, stay: np.ndarray, how: str) -> np.ndarray:
     g = getattr(values.groupby(stay), how)()
     return g.groupby(stay).ffill().to_numpy()
+
+
+def _sums(x: np.ndarray, pos: np.ndarray, k: int, lag: int = 0) -> tuple:
+    """(total, number of measured hours) over the k rows ending `lag` rows back."""
+    ok = ~np.isnan(x)
+    out = []
+    for c in (_cumulative(np.where(ok, x, 0.0), pos), _cumulative(ok.astype(np.float64), pos)):
+        w = c - np.nan_to_num(_shift(c, pos, k))
+        out.append(_shift(w, pos, lag) if lag else w)
+    return out[0], out[1]
+
+
+def _mean(total, number):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(number > 0, total / number, np.nan)
+
+
+def _trajectory_block(hourly: pd.DataFrame, pos: np.ndarray, rows: np.ndarray, variables: list,
+                      s: dict) -> np.ndarray:
+    """Columns in the order of trajectory_names."""
+    t, v = trajectory_settings(s), set(variables)
+    col = {x: hourly[x].to_numpy(dtype=np.float64) for x in v}
+    h = t["threshold_hours"]
+    cols = []
+    for x in [x for x in t["trend_variables"] if x in v]:
+        for k in t["trend_hours"]:
+            cols.append(_mean(*_sums(col[x], pos, k)) - _mean(*_sums(col[x], pos, k, lag=k)))
+        since_arrival = _mean(_cumulative(np.nan_to_num(col[x]), pos),
+                              _cumulative((~np.isnan(col[x])).astype(np.float64), pos))
+        cols.append(_mean(*_sums(col[x], pos, t["baseline_hours"])) - since_arrival)
+    for side, op in (("below", np.less), ("above", np.greater)):
+        for x, thr in t[side].items():
+            if x in v:
+                past = np.where(np.isnan(col[x]), np.nan, op(col[x], thr).astype(np.float64))
+                cols.append(_mean(*_sums(past, pos, h)))
+    if {"heart_rate", "sbp"} <= v:
+        hr, sbp = _mean(*_sums(col["heart_rate"], pos, 2)), _mean(*_sums(col["sbp"], pos, 2))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            cols.append(np.where(sbp > 0, hr / sbp, np.nan))
+    for x in [x for x in t["sums"] if x in v]:
+        total, n = _sums(col[x], pos, t["sum_hours"])
+        cols.append(np.where(n > 0, total, np.nan))
+    return np.column_stack([c[rows].astype(np.float32) for c in cols])
 
 
 def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.ndarray,
@@ -163,6 +254,8 @@ def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict,
     for v in variables:
         blocks.append(_variable_block(hourly[v].to_numpy(dtype=np.float64), stay, pos, rows, s,
                                       hold_hours.get(v)))
+    if trajectory_names(variables, s):
+        blocks.append(_trajectory_block(hourly, pos, rows, variables, s))
     return np.concatenate(blocks, axis=1)
 
 

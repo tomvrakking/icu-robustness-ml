@@ -1,11 +1,11 @@
 """Results of the same models trained with several seeds.
 
     python -m src.evaluation.seeds --runs data/results/full_final/seed0 ... \
-        [--before data/results/full] --out data/results/full_final
+        [--before data/results/full ...] --out data/results/full_final
 
 Each seed changes the training rows, the tuning patients and the model seeds. Writes the
 mean, SD, min and max over seeds of the validation metrics (and the gain over the --before
-run, e.g. the untuned settings) and of the robustness changes, plus robustness figures with
+runs, e.g. the untuned settings; several runs are averaged) and of the robustness changes, plus robustness figures with
 the mean change and the range of the per-seed 95 % intervals.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from src.visualization.robustness import plot_robustness
 KEYS = ["task", "model"]
 
 
-def metrics_over_seeds(runs: list, split: str = "val", before: Path = None) -> pd.DataFrame:
+def metrics_over_seeds(runs: list, split: str = "val", before=None) -> pd.DataFrame:
     m = pd.concat([pd.read_csv(Path(r) / "metrics.csv").assign(run=str(r)) for r in runs])
     m = m[m["split"] == split]
     g = m.groupby(KEYS, sort=False)[list(METRICS)]
@@ -30,9 +30,10 @@ def metrics_over_seeds(runs: list, split: str = "val", before: Path = None) -> p
         g.min().add_suffix("_min")).join(g.max().add_suffix("_max"))
     out.insert(0, "seeds", m.groupby(KEYS, sort=False)["run"].nunique())
     out = out.reset_index()
-    if before is not None:
-        b = pd.read_csv(Path(before) / "metrics.csv")
-        b = b[b["split"] == split].set_index(KEYS)[list(METRICS)].add_suffix("_before")
+    if before:
+        before = [before] if isinstance(before, (str, Path)) else before
+        b = pd.concat([pd.read_csv(Path(r) / "metrics.csv") for r in before])
+        b = b[b["split"] == split].groupby(KEYS)[list(METRICS)].mean().add_suffix("_before")
         out = out.join(b, on=KEYS)
         for x in METRICS:
             out[f"{x}_gain"] = out[f"{x}_mean"] - out[f"{x}_before"]  # lower is better for brier
@@ -56,7 +57,8 @@ def robustness_over_seeds(runs: list, tag: str = "val") -> pd.DataFrame:
 def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--runs", type=Path, nargs="+", required=True)
-    p.add_argument("--before", type=Path, default=None, help="run to compare with (e.g. untuned)")
+    p.add_argument("--before", type=Path, nargs="+", default=None,
+                   help="run(s) to compare with, averaged (e.g. untuned, or the baseline seeds)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--split", choices=["val", "test"], default="val")
     a = p.parse_args(argv)

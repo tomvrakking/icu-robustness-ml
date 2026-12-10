@@ -18,6 +18,7 @@ features:
   lab_hold_hours: 8      # summary features: a lab's last value (and hours since) is missing after this; 0 = no limit
   grid_lab_hold_hours: null  # hourly grid (Featurizer.grid): labs stay visible this long; null = off, 0 = no limit
   kind: summary          # summary | chronos | both (Chronos-3 features, settings below)
+  trajectory: null       # trend, threshold and index features: null = off, default = TRAJECTORY in src/features/summary.py
 
 # Chronos-3 features (src.features.chronos; env .venv-chronos, see requirements-chronos.txt)
 chronos:

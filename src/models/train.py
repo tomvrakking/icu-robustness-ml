@@ -204,6 +204,11 @@ def main() -> None:
     a.add_argument("--seed", type=int, default=None,
                    help="changes row subsets, tuning patients and model seeds (default from config)")
     a.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
+    a.add_argument("--max-train-rows", default=None, metavar="N|all",
+                   help="training rows per task (all = no cap; default from config)")
+    a.add_argument("--trajectory", action="store_true",
+                   help="add the trend, threshold and index features (TRAJECTORY in "
+                        "src.features.summary)")
     a = a.parse_args()
     ds = Dataset(a.data)
     tasks = a.tasks or ds.cfg.label_columns
@@ -216,6 +221,10 @@ def main() -> None:
         mcfg["seed"] = a.seed
     if a.features:
         mcfg["features"]["kind"] = a.features
+    if a.max_train_rows is not None:
+        mcfg["training"]["max_train_rows"] = None if a.max_train_rows == "all" else int(a.max_train_rows)
+    if a.trajectory:
+        mcfg["features"]["trajectory"] = "default"
     models = model_names(mcfg, a.models)
     try:
         check_names(mcfg, models)

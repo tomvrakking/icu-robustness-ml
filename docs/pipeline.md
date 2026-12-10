@@ -75,7 +75,7 @@ python -m src.visualization.patient_timeline --mimic-dir data/raw/mimiciv/3.1 --
   - stats over the last 24 h
   - stats since arrival.
 
-  A lab's last value is dropped after `lab_hold_hours` (8 h; change it with `--lab-hold-hours`).
+  A lab's last value is dropped after `lab_hold_hours` (8 h; change it with `--lab-hold-hours`). With `trajectory` (`--trajectory` in `src.models.train`, off by default) it also adds trends over 2 and 6 h, the change from the stay's own baseline, the share of hours past thresholds (MAP < 65, heart rate > 100, ...), the shock index and 6 h urine and fluid totals.
 - **`src/features/hold.py`**: can instead keep labs visible in the hourly grid (`grid_lab_hold_hours`, off by default).
 - **`src/features/featurizer.py`**: `Featurizer`, which turns an hourly table (clean or corrupted) and prediction times into the feature matrix. It is saved with each model. `make_featurizer` picks it or the Chronos one from `features.kind`.
 - **`src/features/chronos.py`**: Chronos-3 features (see [below](#chronos-3-features)).
