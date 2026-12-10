@@ -5,7 +5,7 @@ import pytest
 
 from src.features.hold import hold_values, lab_hold
 from src.features.summary import build_features, feature_names
-from tests.test_models import S, keys_of, toy
+from tests.helpers import S, keys_of, toy
 
 
 def grid(values, stay=1, first=-2):
@@ -66,8 +66,9 @@ def test_lab_hold_only_for_labs():
 
 
 def test_featurizer_grid_holds_labs_only(tmp_path):
-    from src.models.train import Dataset, Featurizer
-    from tests.test_models import MCFG, write_dataset
+    from src.data.dataset import Dataset
+    from src.features.featurizer import Featurizer
+    from tests.helpers import MCFG, write_dataset
     ds = Dataset(write_dataset(tmp_path / "d", n=10))
     ds.hourly.loc[ds.hourly.hour == 2, "lactate"] = 3.0
     feat = Featurizer(ds, {**MCFG["features"], "grid_lab_hold_hours": 8}, 50)
@@ -77,8 +78,9 @@ def test_featurizer_grid_holds_labs_only(tmp_path):
 
 
 def test_featurizer_grid_off_by_default(tmp_path):
-    from src.models.train import Dataset, Featurizer
-    from tests.test_models import MCFG, write_dataset
+    from src.data.dataset import Dataset
+    from src.features.featurizer import Featurizer
+    from tests.helpers import MCFG, write_dataset
     assert MCFG["features"]["grid_lab_hold_hours"] is None and MCFG["features"]["lab_hold_hours"] == 8
     ds = Dataset(write_dataset(tmp_path / "d", n=10))
     g = Featurizer(ds, MCFG["features"], 50).grid(ds.hourly)

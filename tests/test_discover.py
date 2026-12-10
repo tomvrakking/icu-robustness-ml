@@ -4,7 +4,7 @@ import pandas as pd
 import yaml
 
 from src.features.discover import candidate_events, rank_candidates
-from src.models.train import DEFAULT_MODEL_CONFIG
+from src.config import DEFAULT_MODEL_CONFIG
 
 from .fake_mimic import T0, h, write_fake_mimic
 from .test_data import base_cfg, build

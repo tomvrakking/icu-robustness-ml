@@ -2,6 +2,9 @@
 
 seed: 0
 
+# trained when no --models is given (--models all = every block under models:)
+default_models: [lr, lightgbm, ebm]
+
 # none = every hour counts once. stay = each stay gets the same total weight
 # (not used: it inflated the event rate about 10x).
 weighting: none
@@ -20,8 +23,12 @@ training:
   tuning_patients: 0.15     # share of training patients kept to choose settings; null = use val
   max_tuning_rows: 300000   # tuning rows
   chunk_stays: 2000
+  min_event_patients: 5      # a task with fewer training patients with an event is skipped
 
-# Lists are tuned on validation log loss. No class weights (calibration).
+# One block per model: its settings, passed to the model class as keyword arguments.
+# The class is the block's name, or `class:` (a variant of another model, no code needed).
+# Add a model: docs/adding-a-model.md. Lists (C) are chosen on the tuning patients by log
+# loss. No class weights (calibration).
 models:
   lr: &lr
     C: [0.00001, 0.0001, 0.001, 0.01, 0.1]
@@ -40,13 +47,13 @@ models:
   # imputation variants, for the robustness comparison only (not trained by default):
   #   python -m src.models.train --data ... --out data/results/<name>_imputation \
   #       --models lr_median lr_normal lr_iterative lr_masked lightgbm_median lightgbm_masked
-  lr_median: {<<: *lr, imputation: median}    # median, no missing flags
-  lr_normal: {<<: *lr, imputation: normal}    # normal values + missing flags
-  lr_iterative: {<<: *lr, imputation: iterative}   # predicted from correlated features + flags
-  lightgbm_median: {<<: *lightgbm, imputation: median}
+  lr_median: {<<: *lr, class: lr, imputation: median}    # median, no missing flags
+  lr_normal: {<<: *lr, class: lr, imputation: normal}    # normal values + missing flags
+  lr_iterative: {<<: *lr, class: lr, imputation: iterative}   # predicted from correlated features + flags
+  lightgbm_median: {<<: *lightgbm, class: lightgbm, imputation: median}
   # trained on stays where half lose 25, 50 or 75 % of their measured values (tuned on clean data)
-  lr_masked: {<<: *lr, mask_missing: &mask {frac_stays: 0.5, fracs: [0.25, 0.5, 0.75]}}
-  lightgbm_masked: {<<: *lightgbm, mask_missing: *mask}
+  lr_masked: {<<: *lr, class: lr, mask_missing: &mask {frac_stays: 0.5, fracs: [0.25, 0.5, 0.75]}}
+  lightgbm_masked: {<<: *lightgbm, class: lightgbm, mask_missing: *mask}
   ebm:
     max_train_rows: 300000  # EBM is slow. TO REVISIT
     interactions: 0
@@ -54,6 +61,24 @@ models:
     max_bins: 256
     max_rounds: 5000
     learning_rate: 0.02
+  # Example of an extra model: the empty skeleton src/models/plugins/example_model.py.
+  # Copy both, rename, fill in the class, uncomment the block, then: --models <your name>
+  # example_model:
+  #   some_setting: 3       # every key here arrives in the model's __init__
+
+# how figures name and colour each model, in this order; `short` is used where space is tight.
+# A model without a colour gets a spare one; a model missing here is shown by its name.
+display:
+  lr: {label: "Logistic regression (median + flags)", short: Logistic regression, color: "#257de0"}
+  lightgbm: {label: "LightGBM (native missing)", short: LightGBM, color: "#f47230"}
+  ebm: {label: EBM, color: "#00b894"}
+  lr_median: {label: "Logistic regression (median, no flags)", color: "#f2a600"}
+  lr_normal: {label: "Logistic regression (normal values + flags)", color: "#ee7fac"}
+  lr_iterative: {label: "Logistic regression (iterative imputation + flags)"}
+  lr_masked: {label: "Logistic regression (trained with masked values)"}
+  lightgbm_median: {label: "LightGBM (median)", color: "#008a17"}
+  lightgbm_masked: {label: "LightGBM (trained with masked values)"}
+  # example_model: {label: My model, color: "#6a4ce2"}  # example, see above
 
 evaluation:
   n_bootstrap: 500

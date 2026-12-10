@@ -3,10 +3,11 @@
     python -m src.models.tune --data data/processed/full --out data/results/full_tuning [--quick]
 
 The tuning patients are training patients kept out of fitting (tuning_patients in
-configs/models.yaml); validation and test are never read.
-1. features: history window x lab hold, scored with LR and a default LightGBM
-2. models, per task: LR over a C grid, LightGBM by successive halving, EBM over a small grid
-3. the two best feature settings are compared again with the tuned LightGBM
+configs/models.yaml); validation and test are never read. Steps, set in configs/tuning.yaml:
+1. features: history window x lab hold, scored with the models of `features.score_with`
+2. models, per task: each model of `models:` by its search (SEARCHES: c_path, halving, grid;
+   a new search is a function decorated with @register_search)
+3. the two best feature settings are compared again with the tuned `recheck.model`
 Each choice keeps the simplest setting whose log loss is within one patient-bootstrap
 standard error of the best. Writes summary tables (no patient rows) and best.yaml, a models
 config for src.models.train.
@@ -19,25 +20,18 @@ import itertools
 import math
 import time
 from pathlib import Path
+from typing import Callable, Dict, NamedTuple
 
 import numpy as np
 import pandas as pd
 import yaml
 
-from src.config import REPO_ROOT
-from src.models.summary_models import MODELS, EBMModel, LightGBMModel, LogisticModel, make_model
-from src.models.train import (DEFAULT_MODEL_CONFIG, Dataset, Featurizer, fit_and_tuning_rows,
-                              tuning_patients)
-
-DEFAULT_TUNING_CONFIG = REPO_ROOT / "configs" / "tuning.yaml"
-FAMILY = {LogisticModel: "lr", LightGBMModel: "lightgbm", EBMModel: "ebm"}
-
-
-def merge(a: dict, b: dict) -> dict:
-    out = copy.deepcopy(a)
-    for k, v in b.items():
-        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
+from src.config import (DEFAULT_MODEL_CONFIG, DEFAULT_TUNING_CONFIG, deep_merge,
+                        load_model_config, load_tuning_config)
+from src.models.registry import class_name, make_model
+from src.data.dataset import Dataset
+from src.features.featurizer import Featurizer
+from src.models.train import fit_and_tuning_rows, skip_reason, tuning_patients
 
 
 def row_loss(y, p) -> np.ndarray:
@@ -106,12 +100,14 @@ class Rows:
     """Fit rows (random order, so prefixes are random subsets) and tuning rows of each task."""
 
     def __init__(self, ds: Dataset, mcfg: dict, tasks: list, n_max: int, seed: int):
-        m = merge(mcfg, {"training": {"max_train_rows": n_max}})
+        m = deep_merge(mcfg, {"training": {"max_train_rows": n_max}})
         self.ds, self.parts = ds, {}
         for task in tasks:
             tr, tune = fit_and_tuning_rows(ds, task, m, seed)
-            if tr["y"].nunique() < 2 or tune["y"].nunique() < 2:
-                print(f"{task}: skipped, training or tuning rows have no events")
+            why = skip_reason(tr, tune, ds.rows(task, "val"),
+                              mcfg["training"].get("min_event_patients", 5))
+            if why:  # the same rule as training: a task it skips is not tuned
+                print(f"{task}: SKIPPED, {why}", flush=True)
                 continue
             order = np.random.default_rng(seed).permutation(len(tr))
             self.parts[task] = (tr.iloc[order].reset_index(drop=True), tune)
@@ -125,16 +121,15 @@ class Rows:
 
 def tune_features(ds, rows, scorer, mcfg, tcfg, seed, t0) -> tuple:
     fc, chunk = tcfg["features"], mcfg["training"]["chunk_stays"]
-    gbm = {**mcfg["models"]["lightgbm"], "learning_rate": tcfg["lightgbm"]["search_learning_rate"]}
     table = []
     for w, h in itertools.product(fc["window_hours"], fc["lab_hold_hours"]):
         feat = Featurizer(ds, {**mcfg["features"], "window_hours": w, "lab_hold_hours": h}, chunk)
         per = []
         for task in rows.parts:
             X, y, _, Xt, yt = rows.matrices(feat, task, fc["fit_rows"])
-            lr = fit("lr", {**mcfg["models"]["lr"], "C": fc["lr_C"]}, X, y, Xt, yt, feat.names, seed)
-            gb = fit("lightgbm", gbm, X, y, Xt, yt, feat.names, seed)
-            per += [scorer(task, lr.predict(Xt)), scorer(task, gb.predict(Xt))]
+            for name, changed in fc["score_with"].items():
+                m = fit(name, {**mcfg["models"][name], **changed}, X, y, Xt, yt, feat.names, seed)
+                per.append(scorer(task, m.predict(Xt)))
         table.append({"window_hours": w, "lab_hold_hours": h, "rows": len(y), **combine(per)})
         log(f"features window {w} h, lab hold {h} h: skill {table[-1]['skill']:.4f}", t0)
     default = (mcfg["features"]["window_hours"], mcfg["features"]["lab_hold_hours"])
@@ -143,8 +138,43 @@ def tune_features(ds, rows, scorer, mcfg, tcfg, seed, t0) -> tuple:
     return table, pick
 
 
-def halving(task, X, y, Xt, yt, names, scorer, base, gc, seed, t0) -> tuple:
-    """Successive halving over random LightGBM settings; returns (table, chosen settings)."""
+# --- searches: (model name, task, fit rows, tuning rows, ...) -> (table, per-task choice) ---
+class Search(NamedTuple):
+    run: Callable
+    rows: Callable  # spec -> fit rows the search needs
+
+
+SEARCHES: Dict[str, Search] = {}
+
+
+def register_search(name: str, rows: Callable):
+    """Function decorator: makes a search available as `search: name` in tuning.yaml. The
+    function takes (name, task, X, y, patients, Xt, yt, feature names, scorer, models
+    config, its tuning.yaml entry, seed, t0) and returns (table rows, chosen settings)."""
+    def wrap(fn):
+        SEARCHES[name] = Search(fn, rows)
+        return fn
+    return wrap
+
+
+@register_search("c_path", rows=lambda spec: spec["fit_rows"])
+def c_path(name, task, X, y, pat, Xt, yt, names, scorer, mcfg, spec, seed, t0) -> tuple:
+    """Every C of the list in one fit; the final runs re-pick among the chosen C and its
+    neighbours (smaller C = stronger regularisation)."""
+    n = min(spec["fit_rows"], len(X))
+    m = fit(name, {**mcfg["models"][name], "C": spec["C"]}, X[:n], y[:n], Xt, yt, names, seed)
+    t = [{"task": task, "C": C, "rows": n, **scorer(task, p)} for C, p in m.predict_each_C(Xt).items()]
+    i = choose(t, key=lambda c: c["C"])
+    grid = list(spec["C"])
+    j = grid.index(t[i]["C"])
+    log(f"{task} {name}: C = {t[i]['C']}", t0)
+    return t, {"C": grid[max(0, j - 1):j + 2]}
+
+
+@register_search("halving", rows=lambda spec: spec["rounds"][-1])
+def halving(name, task, X, y, pat, Xt, yt, names, scorer, mcfg, gc, seed, t0) -> tuple:
+    """Successive halving over random settings of `space`, then a lower learning rate."""
+    base = mcfg["models"][name]
     rng = np.random.default_rng(seed)
     space = gc["space"]
     cands = [{k: base[k] for k in space}]  # the current config is always tried
@@ -160,12 +190,12 @@ def halving(task, X, y, Xt, yt, names, scorer, base, gc, seed, t0) -> tuple:
     for r, n in enumerate(gc["rounds"]):
         n, res = min(n, len(X)), {}
         for i in alive:
-            m = fit("lightgbm", {**base, **cands[i], "learning_rate": lr}, X[:n], y[:n], Xt, yt,
+            m = fit(name, {**base, **cands[i], "learning_rate": lr}, X[:n], y[:n], Xt, yt,
                     names, seed)
             res[i] = {"task": task, "round": r + 1, "rows": n, **cands[i], "learning_rate": lr,
                       "trees": m.info["trees"], **scorer(task, m.predict(Xt))}
             table.append(res[i])
-        log(f"{task} lightgbm round {r + 1}: {len(alive)} settings on {n} rows, best skill "
+        log(f"{task} {name} round {r + 1}: {len(alive)} settings on {n} rows, best skill "
             f"{max(c['skill'] for c in res.values()):.4f}", t0)
         if r < len(gc["rounds"]) - 1:
             alive = sorted(alive, key=lambda i: -res[i]["skill"])[:max(1, math.ceil(len(alive) / 3))]
@@ -179,64 +209,79 @@ def halving(task, X, y, Xt, yt, names, scorer, base, gc, seed, t0) -> tuple:
             "n_estimators": int(math.ceil(base["n_estimators"] * lr / slow_lr)),
             "early_stopping_rounds": int(math.ceil(base.get("early_stopping_rounds", 50) * lr / slow_lr))}
     n = last[pick]["rows"]
-    m = fit("lightgbm", {**base, **slow}, X[:n], y[:n], Xt, yt, names, seed)
+    m = fit(name, {**base, **slow}, X[:n], y[:n], Xt, yt, names, seed)
     s = {"task": task, "round": "final_rate", "rows": n, **best, "learning_rate": slow_lr,
          "trees": m.info["trees"], **scorer(task, m.predict(Xt))}
     s["chosen"] = s["skill"] >= last[pick]["skill"]
     last[pick]["chosen"] = not s["chosen"]
     table.append(s)
-    return table, slow if s["chosen"] else {**best, "learning_rate": lr}
+    chosen = slow if s["chosen"] else {**best, "learning_rate": lr}
+    log(f"{task} {name}: {chosen}", t0)
+    return table, chosen
+
+
+@register_search("grid", rows=lambda spec: spec["fit_rows"])
+def grid_search(name, task, X, y, pat, Xt, yt, names, scorer, mcfg, spec, seed, t0) -> tuple:
+    """Every combination of `grid` (values listed from simplest to most complex)."""
+    grid, n = spec["grid"], min(spec["fit_rows"], len(X))
+    keys, t = list(grid), []
+    for idx in itertools.product(*(range(len(v)) for v in grid.values())):
+        g = {k: grid[k][i] for k, i in zip(keys, idx)}
+        m = fit(name, {**mcfg["models"][name], **g}, X[:n], y[:n], Xt, yt, names, seed,
+                patients=pat[:n])
+        t.append({"task": task, "rows": n, **g, "_simplicity": idx, **scorer(task, m.predict(Xt))})
+        log(f"{task} {name} {g}: skill {t[-1]['skill']:.4f}", t0)
+    i = choose(t, key=lambda c: c["_simplicity"])
+    for c in t:
+        c.pop("_simplicity")
+    return t, {k: t[i][k] for k in keys}
+
+
+def searches_of(mcfg: dict, tcfg: dict) -> dict:
+    """The `models:` entries of tuning.yaml, each checked against the models config and
+    SEARCHES."""
+    out = {}
+    for name, spec in (tcfg.get("models") or {}).items():
+        if name not in mcfg["models"]:
+            raise SystemExit(f"tuning search for {name!r}, which is not in the models config")
+        if spec.get("search") not in SEARCHES:
+            raise SystemExit(f"{name}: unknown search {spec.get('search')!r}; "
+                             f"known: {', '.join(SEARCHES)}")
+        out[name] = spec
+    return out
+
+
+def model_rows(tcfg: dict, searches: dict) -> int:
+    """Fit rows needed by the model searches and the recheck."""
+    return max([SEARCHES[s["search"]].rows(s) for s in searches.values()]
+               + [tcfg["recheck"]["fit_rows"]])
 
 
 def tune_models(ds, rows, scorer, feat, mcfg, tcfg, seed, t0) -> tuple:
-    lc, gc, ec = tcfg["lr"], tcfg["lightgbm"], tcfg["ebm"]
-    n_max = max(lc["fit_rows"], gc["rounds"][-1], ec["fit_rows"], tcfg["recheck_rows"])
-    tables = {"lr": [], "lightgbm": [], "ebm": []}
-    per_task = {"lr": {}, "lightgbm": {}, "ebm": {}}
+    searches = searches_of(mcfg, tcfg)
+    n_max = model_rows(tcfg, searches)
+    tables = {n: [] for n in searches}
+    per_task = {n: {} for n in searches}
     kept = {}
     for task in rows.parts:
         X, y, pat, Xt, yt = rows.matrices(feat, task, n_max)
         log(f"{task}: {len(X)} fit rows, {len(Xt)} tuning rows, {X.shape[1]} features", t0)
-        n = min(lc["fit_rows"], len(X))
-        lr = fit("lr", {**mcfg["models"]["lr"], "C": lc["C"]}, X[:n], y[:n], Xt, yt, feat.names, seed)
-        t = [{"task": task, "C": C, "rows": n, **scorer(task, p)}
-             for C, p in lr.predict_each_C(Xt).items()]
-        i = choose(t, key=lambda c: c["C"])  # smaller C = stronger regularisation
-        grid = list(lc["C"])
-        j = grid.index(t[i]["C"])
-        per_task["lr"][task] = {"C": grid[max(0, j - 1):j + 2]}  # final runs re-pick among neighbours
-        tables["lr"] += t
-        log(f"{task} lr: C = {t[i]['C']}", t0)
-
-        t, best = halving(task, X, y, Xt, yt, feat.names, scorer, mcfg["models"]["lightgbm"], gc,
-                          seed, t0)
-        tables["lightgbm"] += t
-        per_task["lightgbm"][task] = best
-        log(f"{task} lightgbm: {best}", t0)
-
-        n = min(ec["fit_rows"], len(X))
-        keys = list(ec["grid"])
-        t = []
-        for values in itertools.product(*ec["grid"].values()):
-            g = dict(zip(keys, values))
-            m = fit("ebm", {**mcfg["models"]["ebm"], **g}, X[:n], y[:n], Xt, yt, feat.names, seed,
-                    patients=pat[:n])
-            t.append({"task": task, "rows": n, **g, **scorer(task, m.predict(Xt))})
-            log(f"{task} ebm {g}: skill {t[-1]['skill']:.4f}", t0)
-        i = choose(t, key=lambda c: tuple(c[k] for k in keys))
-        per_task["ebm"][task] = {k: t[i][k] for k in keys}
-        tables["ebm"] += t
-        kept[task] = X[:tcfg["recheck_rows"]].copy()
+        for name, spec in searches.items():
+            t, per_task[name][task] = SEARCHES[spec["search"]].run(
+                name, task, X, y, pat, Xt, yt, feat.names, scorer, mcfg, spec, seed, t0)
+            tables[name] += t
+        kept[task] = X[:tcfg["recheck"]["fit_rows"]].copy()
         del X
     return tables, per_task, kept
 
 
 def recheck(ds, rows, scorer, mcfg, tcfg, ftable, pick, per_task, kept, seed, t0) -> tuple:
-    """Chosen vs runner-up feature settings with the tuned LightGBM; switch only if clearly
-    better."""
+    """Chosen vs runner-up feature settings with the tuned `recheck.model`; switch only if
+    clearly better."""
     others = [c for i, c in enumerate(ftable) if i != pick]
     if not others:
         return [], pick
+    model = tcfg["recheck"]["model"]
     runner = max(range(len(ftable)), key=lambda i: -np.inf if i == pick else ftable[i]["skill"])
     table = []
     for label, i in (("chosen", pick), ("runner_up", runner)):
@@ -250,7 +295,7 @@ def recheck(ds, rows, scorer, mcfg, tcfg, ftable, pick, per_task, kept, seed, t0
             X = kept[task] if label == "chosen" else feat(ds.hourly, ds.static, tr.iloc[:n])
             y = tr["y"].to_numpy()[:n]
             Xt, yt = feat(ds.hourly, ds.static, tune_rows), tune_rows["y"].to_numpy()
-            m = fit("lightgbm", {**mcfg["models"]["lightgbm"], **per_task["lightgbm"][task]},
+            m = fit(model, {**mcfg["models"][model], **per_task[model][task]},
                     X, y, Xt, yt, feat.names, seed)
             per.append(scorer(task, m.predict(Xt)))
         table.append({"features": label, "window_hours": c["window_hours"],
@@ -263,12 +308,14 @@ def recheck(ds, rows, scorer, mcfg, tcfg, ftable, pick, per_task, kept, seed, t0
 def best_config(mcfg: dict, features: dict, per_task: dict) -> dict:
     best = copy.deepcopy(mcfg)
     best["features"].update(features)
-    for name, s in best["models"].items():
-        fam = FAMILY.get(MODELS.get(name))
-        if fam and per_task.get(fam):
-            s["per_task"] = copy.deepcopy(per_task[fam])
+    for name in best["models"]:
+        s = best["models"][name] = best["models"][name] or {}  # empty block = defaults
+        # its own search first, else the search of its class (variants share it)
+        source = name if per_task.get(name) else class_name(name, s)
+        if per_task.get(source):
+            s["per_task"] = copy.deepcopy(per_task[source])
     best["tuned"] = {"by": "src.models.tune", "features": dict(features),
-                     "note": "settings chosen on the tuning patients; variants use their family's"}
+                     "note": "settings chosen on the tuning patients; variants use their class's"}
     return best
 
 
@@ -278,8 +325,7 @@ def tune(ds: Dataset, mcfg: dict, tcfg: dict, out: Path, tasks: list, seed: int 
     held = tuning_patients(ds, mcfg["training"].get("tuning_patients"), seed)
     if not held:
         raise SystemExit("set training.tuning_patients: tuning on validation would bias the results")
-    n_max = max(tcfg["features"]["fit_rows"], tcfg["lr"]["fit_rows"],
-                tcfg["lightgbm"]["rounds"][-1], tcfg["ebm"]["fit_rows"], tcfg["recheck_rows"])
+    n_max = max(tcfg["features"]["fit_rows"], model_rows(tcfg, searches_of(mcfg, tcfg)))
     rows = Rows(ds, mcfg, tasks, n_max, seed)
     scorer = Scorer(held, tcfg["n_bootstrap"], seed)
     for task, (tr, tune_rows) in rows.parts.items():
@@ -294,8 +340,8 @@ def tune(ds: Dataset, mcfg: dict, tcfg: dict, out: Path, tasks: list, seed: int 
 
     feat = Featurizer(ds, {**mcfg["features"], **chosen}, mcfg["training"]["chunk_stays"])
     tables, per_task, kept = tune_models(ds, rows, scorer, feat, mcfg, tcfg, seed, t0)
-    for fam, t in tables.items():
-        save(t, out / f"{fam}.csv")
+    for name, t in tables.items():
+        save(t, out / f"{name}.csv")
 
     rtable, final = recheck(ds, rows, scorer, mcfg, tcfg, ftable, pick, per_task, kept, seed, t0)
     if rtable:
@@ -321,13 +367,11 @@ def main(argv=None) -> None:
     p.add_argument("--tasks", nargs="+", default=None)
     p.add_argument("--quick", action="store_true", help="tiny budgets, for the smoke test")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
     a = p.parse_args(argv)
     ds = Dataset(a.data)
-    mcfg = yaml.safe_load(a.config.read_text())
-    tcfg = yaml.safe_load(a.tuning_config.read_text())
-    quick = tcfg.pop("quick", {})
-    if a.quick:
-        tcfg = merge(tcfg, quick)
+    mcfg = load_model_config(a.config, a.profile)
+    tcfg = load_tuning_config(a.tuning_config, a.profile, quick=a.quick)
     tune(ds, mcfg, tcfg, a.out, a.tasks or ds.cfg.label_columns, a.seed)
 
 

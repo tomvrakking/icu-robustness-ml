@@ -4,10 +4,16 @@ Sizes are in units of the training std of each variable (fit_scales). Missing fr
 are fractions of the observed values. `variables` and `together` accept group names
 from configs/data.yaml. Each function returns the corrupted table and a mask of the
 changed cells.
+
+New corruptions: @register_corruption("<name>") here or in src/corruption/plugins/<name>.py
+(docs/adding-a-corruption.md), then an experiment in configs/robustness.yaml.
 """
 from __future__ import annotations
 
+import functools
+import importlib
 import json
+import pkgutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence
@@ -102,12 +108,51 @@ def _icu_stays(out):
         yield sid, icu[pos]
 
 
+def _stay_blocks(out, hours: int, frac_stays: float, rng) -> np.ndarray:
+    """True on one random block of `hours` ICU hours in each stay hit (a share `frac_stays`)."""
+    in_block = np.zeros(len(out), dtype=bool)
+    for _, rows in _icu_stays(out):
+        hit_stay = rng.random() < frac_stays
+        block = _random_block(rows, hours, rng)
+        if hit_stay:
+            in_block[block] = True
+    return in_block
+
+
 def _result(out, mask, name, **params) -> CorruptionResult:
     return CorruptionResult(out, mask, name, params)
 
 
+# helpers for corruptions written elsewhere (plugins)
+prepare, draw_cells, make_result, data_config = _prep, _draw, _result, _cfg
+
+CORRUPTIONS: Dict[str, Callable[..., CorruptionResult]] = {}
+
+
+def _synced(fn):
+    @functools.wraps(fn)
+    def wrapper(df, *args, cfg=None, **kwargs):
+        res = fn(df, *args, cfg=cfg, **kwargs)
+        return sync_flags(df, res, _cfg(cfg))
+    return wrapper
+
+
+def register_corruption(name: str):
+    """Function decorator: makes a corruption available as `name` (apply, compose and
+    configs/robustness.yaml). The function takes the hourly table, its parameters, `seed`
+    and `cfg`, and returns a CorruptionResult; inputs built from readings (e.g.
+    arterial_line) are then updated by sync_flags automatically."""
+    def wrap(fn):
+        if name in CORRUPTIONS:
+            raise ValueError(f"corruption {name!r} is already registered")
+        CORRUPTIONS[name] = _synced(fn)
+        return CORRUPTIONS[name]
+    return wrap
+
+
 # Missing data
 
+@register_corruption("random_missing")
 def random_missing(df, frac: float, variables=None, together=None, seed: int = 0,
                    cfg=None, **_) -> CorruptionResult:
     """Removes a fraction `frac` of the observed values at random."""
@@ -120,6 +165,7 @@ def random_missing(df, frac: float, variables=None, together=None, seed: int = 0
                    variables=variables)
 
 
+@register_corruption("panel_missing")
 def panel_missing(df, frac: float, panels=("chemistry_panel", "blood_count"), seed: int = 0,
                   cfg=None, **_) -> CorruptionResult:
     """All tests of a lab panel go missing together."""
@@ -129,18 +175,13 @@ def panel_missing(df, frac: float, panels=("chemistry_panel", "blood_count"), se
     return res
 
 
+@register_corruption("block_missing")
 def block_missing(df, hours: int, variables=None, frac_stays: float = 1.0, seed: int = 0,
                   cfg=None, **_) -> CorruptionResult:
     """Monitor disconnected: `hours` consecutive hours of monitor vitals are lost."""
     c = _cfg(cfg)
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
-    rng = np.random.default_rng(seed)
-    in_block = np.zeros(len(out), dtype=bool)
-    for _, rows in _icu_stays(out):
-        hit_stay = rng.random() < frac_stays
-        block = _random_block(rows, hours, rng)
-        if hit_stay:
-            in_block[block] = True
+    in_block = _stay_blocks(out, hours, frac_stays, np.random.default_rng(seed))
     for v in variables:
         hit = in_block & out[v].notna().to_numpy()
         out.loc[hit, v] = np.nan
@@ -149,6 +190,7 @@ def block_missing(df, hours: int, variables=None, frac_stays: float = 1.0, seed:
                    variables=variables)
 
 
+@register_corruption("drop_variables")
 def drop_variables(df, variables: Sequence[str], seed: int = 0, cfg=None, **_) -> CorruptionResult:
     """Removes whole variables or groups."""
     out, variables, mask, cfg = _prep(df, variables, [], cfg)
@@ -158,12 +200,9 @@ def drop_variables(df, variables: Sequence[str], seed: int = 0, cfg=None, **_) -
     return _result(out, mask, "drop_variables", variables=variables)
 
 
-def drop_variable(df, variable: str, seed: int = 0, cfg=None, **_) -> CorruptionResult:
-    return drop_variables(df, [variable], seed=seed, cfg=cfg)
-
-
 # Sensor artefacts
 
+@register_corruption("gaussian_noise")
 def gaussian_noise(df, sigma: float, scales: dict = None, variables=None, seed: int = 0,
                    cfg=None, **_) -> CorruptionResult:
     """Adds N(0, (sigma * std)^2) to every observed value."""
@@ -178,6 +217,7 @@ def gaussian_noise(df, sigma: float, scales: dict = None, variables=None, seed: 
     return _result(out, mask, "gaussian_noise", sigma=sigma, seed=seed, variables=variables)
 
 
+@register_corruption("spikes")
 def spikes(df, frac: float, magnitude: float = 5.0, scales: dict = None, variables=None,
            together=None, seed: int = 0, cfg=None, **_) -> CorruptionResult:
     """Adds +/- magnitude * std to a fraction `frac` of the observed values.
@@ -199,6 +239,7 @@ def spikes(df, frac: float, magnitude: float = 5.0, scales: dict = None, variabl
                    seed=seed, variables=variables)
 
 
+@register_corruption("drift")
 def drift(df, slope: float, scales: dict = None, variables=None, frac_stays: float = 1.0,
           seed: int = 0, cfg=None, **_) -> CorruptionResult:
     """From a random hour on, adds slope * std per hour."""
@@ -220,6 +261,7 @@ def drift(df, slope: float, scales: dict = None, variables=None, frac_stays: flo
                    variables=variables)
 
 
+@register_corruption("sensor_detach")
 def sensor_detach(df, hours: int, variables=("spo2", "heart_rate"), mode: str = "floor",
                   frac_stays: float = 1.0, seed: int = 0, cfg=None, **_) -> CorruptionResult:
     """Detached sensor: values go to the bottom of the range ("floor") or repeat the
@@ -271,6 +313,7 @@ def _swap_digits(x: float, rng) -> float:
     return float(np.sign(x) * val) if x != 0 else val
 
 
+@register_corruption("entry_error")
 def entry_error(df, frac: float, kind: str = "decimal", variables=None, seed: int = 0,
                 cfg=None, **_) -> CorruptionResult:
     """Typing errors: misplaced decimal point (x10 or /10) or two swapped digits."""
@@ -293,6 +336,7 @@ def entry_error(df, frac: float, kind: str = "decimal", variables=None, seed: in
     return _result(out, mask, "entry_error", frac=frac, kind=kind, seed=seed, variables=variables)
 
 
+@register_corruption("unit_error")
 def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int = 0,
                cfg=None, **_) -> CorruptionResult:
     """Whole stays recorded in the wrong unit (temperature in F instead of C)."""
@@ -309,6 +353,7 @@ def unit_error(df, frac_stays: float, variable: str = "temperature", seed: int =
 
 # Clinical scenarios (closer to what goes wrong on a ward)
 
+@register_corruption("lab_gap")
 def lab_gap(df, hours: int, frac_stays: float = 1.0, variables=None, seed: int = 0, cfg=None,
             **_) -> CorruptionResult:
     """No lab results for `hours` consecutive ICU hours (lab down, samples lost): every lab
@@ -320,6 +365,7 @@ def lab_gap(df, hours: int, frac_stays: float = 1.0, variables=None, seed: int =
     return res
 
 
+@register_corruption("delayed_labs")
 def delayed_labs(df, hours: int, frac: float = 1.0, variables=None, seed: int = 0, cfg=None,
                  **_) -> CorruptionResult:
     """Lab results reach the system `hours` hours late (busy lab, message queue): a fraction
@@ -361,6 +407,7 @@ def delayed_labs(df, hours: int, frac: float = 1.0, variables=None, seed: int = 
 BP = ["sbp", "dbp", "map"]
 
 
+@register_corruption("arterial_artifact")
 def arterial_artifact(df, kind: str = "flush", hours: int = 1, offset: float = 20.0,
                       frac_stays: float = 1.0, variables=None, seed: int = 0, cfg=None,
                       **_) -> CorruptionResult:
@@ -396,6 +443,7 @@ def arterial_artifact(df, kind: str = "flush", hours: int = 1, offset: float = 2
                    frac_stays=frac_stays, seed=seed, variables=variables)
 
 
+@register_corruption("electrical_interference")
 def electrical_interference(df, magnitude: float, hours: int = 1, scales: dict = None,
                             variables=None, frac_stays: float = 1.0, seed: int = 0, cfg=None,
                             **_) -> CorruptionResult:
@@ -406,12 +454,7 @@ def electrical_interference(df, magnitude: float, hours: int = 1, scales: dict =
     out, variables, mask, cfg = _prep(df, variables, c.resolve(["monitor"]), cfg)
     scales = _need_scales(scales, variables)
     rng = np.random.default_rng(seed)
-    in_block = np.zeros(len(out), dtype=bool)
-    for _, rows in _icu_stays(out):
-        hit_stay = rng.random() < frac_stays
-        block = _random_block(rows, hours, rng)
-        if hit_stay:
-            in_block[block] = True
+    in_block = _stay_blocks(out, hours, frac_stays, rng)
     for v in variables:
         hit = in_block & out[v].notna().to_numpy()
         out.loc[hit, v] += rng.normal(0.0, magnitude * scales[v], int(hit.sum()))
@@ -420,6 +463,7 @@ def electrical_interference(df, magnitude: float, hours: int = 1, scales: dict =
                    frac_stays=frac_stays, seed=seed, variables=variables)
 
 
+@register_corruption("night_missing")
 def night_missing(df, frac: float, clock: dict = None, night=(0, 6), variables=None,
                   seed: int = 0, cfg=None, **_) -> CorruptionResult:
     """Fewer measurements at night (fewer staff, patients left to sleep): a fraction `frac` of
@@ -443,6 +487,10 @@ def night_missing(df, frac: float, clock: dict = None, night=(0, 6), variables=N
         mask[v] = hit
     return _result(out, mask, "night_missing", frac=frac, night=list(night), seed=seed,
                    variables=variables)
+
+
+# models scored after the plausibility filter are reported as "<model>+filter"
+FILTERED = "+filter"
 
 
 def plausibility_filter(df, cfg=None, variables=None):
@@ -469,6 +517,13 @@ def plausibility_filter(df, cfg=None, variables=None):
     return out, removed
 
 
+def _seen_recently(df: pd.DataFrame, deps: list, hold: int) -> np.ndarray:
+    """True where one of `deps` was measured in the last `hold` hours of the stay."""
+    seen = df[deps].notna().any(axis=1).astype(float)
+    return seen.groupby(df["stay_id"]).transform(
+        lambda x: x.rolling(hold, min_periods=1).max()).astype(bool).to_numpy()
+
+
 def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> CorruptionResult:
     """Updates inputs with `depends_on` (e.g. arterial_line) when the readings they come
     from were removed."""
@@ -483,12 +538,8 @@ def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> 
         if not deps:
             continue
         hold = int(spec.get("hold_hours", 1))
-
-        def recent(df):
-            seen = df[deps].notna().any(axis=1).astype(float)
-            return seen.groupby(df["stay_id"]).transform(
-                lambda x: x.rolling(hold, min_periods=1).max()).astype(bool).to_numpy()
-        lost = recent(before) & ~recent(out) & out[var].notna().to_numpy()
+        lost = (_seen_recently(before, deps, hold) & ~_seen_recently(out, deps, hold)
+                & out[var].notna().to_numpy())
         if spec.get("kind") in ("charted_flag", "active"):
             lost &= out[var].to_numpy() != 0
             new_value = 0.0
@@ -503,44 +554,10 @@ def sync_flags(before: pd.DataFrame, res: CorruptionResult, cfg: DataConfig) -> 
     return res
 
 
-def _synced(fn):
-    import functools
-
-    @functools.wraps(fn)
-    def wrapper(df, *args, cfg=None, **kwargs):
-        res = fn(df, *args, cfg=cfg, **kwargs)
-        return sync_flags(df, res, _cfg(cfg))
-    return wrapper
-
-
-for _name in ["random_missing", "panel_missing", "block_missing", "drop_variables", "drop_variable",
-              "gaussian_noise", "spikes", "drift", "sensor_detach", "entry_error", "unit_error",
-              "lab_gap", "delayed_labs", "arterial_artifact", "electrical_interference",
-              "night_missing"]:
-    globals()[_name] = _synced(globals()[_name])
-
-
-CORRUPTIONS: Dict[str, Callable[..., CorruptionResult]] = {
-    "random_missing": random_missing,
-    "panel_missing": panel_missing,
-    "block_missing": block_missing,
-    "drop_variable": drop_variable,
-    "drop_variables": drop_variables,
-    "gaussian_noise": gaussian_noise,
-    "spikes": spikes,
-    "drift": drift,
-    "sensor_detach": sensor_detach,
-    "entry_error": entry_error,
-    "unit_error": unit_error,
-    "lab_gap": lab_gap,
-    "delayed_labs": delayed_labs,
-    "arterial_artifact": arterial_artifact,
-    "electrical_interference": electrical_interference,
-    "night_missing": night_missing,
-}
-
-
 def apply(df: pd.DataFrame, name: str, **params) -> CorruptionResult:
+    if name not in CORRUPTIONS:
+        raise KeyError(f"no corruption {name!r}; registered: {', '.join(sorted(CORRUPTIONS))} "
+                       "(see docs/adding-a-corruption.md)")
     return CORRUPTIONS[name](df, **params)
 
 
@@ -559,3 +576,14 @@ def compose(df: pd.DataFrame, steps: Sequence[tuple], seed: int = 0,
         total[res.mask.columns] |= res.mask
     return _result(out, total, "compose", steps=[(n, {k: v for k, v in p.items() if k != "scales"})
                                                  for n, p in steps], seed=seed)
+
+
+def _load_plugins() -> None:
+    """Imports every module of src/corruption/plugins (except _*.py) so they register."""
+    from src.corruption import plugins
+    for m in pkgutil.iter_modules(plugins.__path__):
+        if not m.name.startswith("_"):
+            importlib.import_module(f"src.corruption.plugins.{m.name}")
+
+
+_load_plugins()

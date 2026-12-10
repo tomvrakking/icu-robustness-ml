@@ -16,7 +16,8 @@ from pathlib import Path
 import pandas as pd
 
 from src.evaluation.metrics import METRICS
-from src.evaluation.robustness import EXPERIMENTS, METRICS as ROBUST_METRICS, plot
+from src.evaluation.robustness import EXPERIMENTS, METRICS as ROBUST_METRICS
+from src.visualization.robustness import plot_robustness
 
 KEYS = ["task", "model"]
 
@@ -70,7 +71,7 @@ def main(argv=None) -> None:
         r.to_csv(a.out / f"seeds_robustness_{a.split}.csv", index=False)
         exps = {k: v for k, v in EXPERIMENTS.items() if k in set(r["experiment"])}
         for x in ROBUST_METRICS:
-            plot(r, x, exps, a.out / f"seeds_robustness_{x}_{a.split}.png",
+            plot_robustness(r, x, exps, a.out / f"seeds_robustness_{x}_{a.split}.png",
                  title=f"Change in {x.upper()} vs clean data (affected predictions; mean over "
                        f"{r['n_draws'].max()} seeds; band = range of the per-seed 95 % intervals)")
     print("->", a.out)

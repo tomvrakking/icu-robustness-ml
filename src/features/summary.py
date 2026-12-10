@@ -195,7 +195,7 @@ def _chunks(hourly, keys, chunk_stays) -> Iterator[tuple]:
 class StaticEncoder:
     """One-hot encodes categorical static inputs (categories from the training stays)."""
 
-    def fit(self, static: pd.DataFrame) -> "StaticEncoder":
+    def fit(self, static: pd.DataFrame) -> StaticEncoder:
         cols = [c for c in static.columns if c != "stay_id"]
         self.numeric = [c for c in cols if pd.api.types.is_numeric_dtype(static[c])]
         self.categories = {c: sorted(static[c].dropna().unique()) for c in cols if c not in self.numeric}

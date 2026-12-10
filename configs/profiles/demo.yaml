@@ -1,0 +1,13 @@
+# Profile for the MIMIC-IV demo (100 patients): python -m src.run_all ... --profile demo
+# Each section overrides only the keys it names in configs/data.yaml, models.yaml, tuning.yaml.
+# With so few patients the scores only show that the pipeline runs; they mean nothing.
+data:
+  split:
+    stratify: any_event          # keep some events in the small validation and test splits
+models:
+  training:
+    tuning_patients: 0.3         # enough events to choose settings
+  evaluation:
+    n_bootstrap: 100
+tuning:
+  n_bootstrap: 50
