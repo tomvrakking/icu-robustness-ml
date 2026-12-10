@@ -1,6 +1,9 @@
-"""Config profiles and the demo download (no network: the fetch is replaced)."""
+"""Config profiles, the demo download (no network: the fetch is replaced) and the Python
+check of the Jed scripts."""
 import gzip
 import hashlib
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -121,3 +124,18 @@ def test_fetch_retries_server_errors_only(tmp_path, monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         get_demo.fetch("https://x/b", tmp_path / "b")
     assert len(calls) == 1
+
+
+def test_jed_scripts_stop_on_a_python_older_than_pyproject_asks(tmp_path):
+    script = config.REPO_ROOT / "slurm" / "check_python.sh"
+    ok = subprocess.run(["bash", str(script), sys.executable], capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    newer = tmp_path / "pyproject.toml"
+    newer.write_text('[project]\nrequires-python = ">=99.0"\n')
+    old = subprocess.run(["bash", str(script), sys.executable, str(newer)],
+                         capture_output=True, text=True)
+    assert old.returncode == 1
+    assert "needs Python 99.0 or newer" in old.stderr and "docs/cluster.md" in old.stderr
+    missing = subprocess.run(["bash", str(script), str(tmp_path / "no_python")],
+                             capture_output=True, text=True)
+    assert missing.returncode == 1 and "docs/cluster.md" in missing.stderr

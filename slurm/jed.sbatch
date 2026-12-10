@@ -14,6 +14,7 @@
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR}"
 module load gcc python
+bash slurm/check_python.sh
 source .venv/bin/activate
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}" PYTHONUNBUFFERED=1
 echo "job ${SLURM_JOB_ID} on $(hostname), commit $(git rev-parse --short HEAD) (+ local changes: $(git status --porcelain | wc -l) files)"

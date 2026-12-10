@@ -8,10 +8,17 @@ The full dataset needs about 64 GB of memory for the build. The full chain (tuni
 ssh <gaspar>@jed.hpc.epfl.ch
 git clone git@github.com:tomvrakking/icu-robustness-ml.git && cd icu-robustness-ml
 module load gcc python
+python --version                       # must be 3.10 or newer (LightGBM 4.7 needs it)
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-lock.txt && pip install -e . --no-deps
 # copy MIMIC-IV to data/raw/mimiciv/3.1/ (rsync from your machine, or wget with your PhysioNet login)
 ```
+
+## After a pull
+
+If `requirements-lock.txt` or `pyproject.toml` changed, run the two `pip install` lines again. Until the usability branch was merged, the repo allowed Python 3.9: a `.venv` built with 3.9 must be rebuilt (`rm -rf .venv`, then the steps above with a newer `module load python`). `slurm/check_python.sh` runs before every job and stops with this advice if the Python is too old.
+
+Models saved before that merge do not load with the current code: train them again before a robustness run.
 
 ## A run
 
