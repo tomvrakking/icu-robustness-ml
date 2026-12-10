@@ -1,0 +1,8 @@
+# Chronos-3 features (src.features.chronos), in a separate env on Python >= 3.10:
+#   module load gcc python && python -m venv .venv-chronos
+#   .venv-chronos/bin/pip install -r requirements.txt -r requirements-chronos.txt
+# (docs/pipeline.md#chronos-3-features)
+# CUDA 11.8 build: runs on the Izar V100s with their driver (535).
+--extra-index-url https://download.pytorch.org/whl/cu118
+torch==2.7.1+cu118
+chronos-forecasting==3.0.0

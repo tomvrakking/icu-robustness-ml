@@ -131,9 +131,9 @@ def _variable_block(x: np.ndarray, stay: np.ndarray, pos: np.ndarray, rows: np.n
     return np.column_stack([c[rows].astype(np.float32) for c in cols])
 
 
-def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict,
-           hold_hours: dict) -> np.ndarray:
-    """Features for the rows of keys (stay_id, pred_hour)."""
+def prediction_rows(hourly: pd.DataFrame, keys: pd.DataFrame) -> tuple:
+    """For each key (stay_id, pred_hour) of a sorted hourly table: the first row of its stay,
+    the row of bin T-1, and the time features. Also the stay and row-in-stay of every row."""
     stay, hour = hourly["stay_id"].to_numpy(), hourly["hour"].to_numpy()
     new = np.r_[True, stay[1:] != stay[:-1]]
     first = np.flatnonzero(new)
@@ -152,7 +152,14 @@ def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict,
     if len(rows) and (rows.max() >= len(stay) or rows.min() < 0 or not (stay[rows] == sid).all()
                       or not (hour[rows] == T - 1).all()):
         raise ValueError("the hour before a prediction time is missing from the hourly table")
-    blocks = [np.column_stack([T, T - hour[f]]).astype(np.float32)]
+    return f, rows, np.column_stack([T, T - hour[f]]).astype(np.float32), stay, pos
+
+
+def _chunk(hourly: pd.DataFrame, keys: pd.DataFrame, variables: list, s: dict,
+           hold_hours: dict) -> np.ndarray:
+    """Features for the rows of keys (stay_id, pred_hour)."""
+    _, rows, time, stay, pos = prediction_rows(hourly, keys)
+    blocks = [time]
     for v in variables:
         blocks.append(_variable_block(hourly[v].to_numpy(dtype=np.float64), stay, pos, rows, s,
                                       hold_hours.get(v)))

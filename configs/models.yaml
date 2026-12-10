@@ -17,6 +17,21 @@ features:
   indicators: true       # hours since last value and counts
   lab_hold_hours: 8      # summary features: a lab's last value (and hours since) is missing after this; 0 = no limit
   grid_lab_hold_hours: null  # hourly grid (Featurizer.grid): labs stay visible this long; null = off, 0 = no limit
+  kind: summary          # summary | chronos | both (Chronos-3 features, settings below)
+
+# Chronos-3 features (src.features.chronos; env .venv-chronos, see requirements-chronos.txt)
+chronos:
+  model: amazon/chronos-3-small
+  revision: 807c03969daac1d7048aa2af2b7dadcee11d4747
+  context_hours: 48      # window before T (3 patches of 16 h)
+  components: 8          # PCA components of each variable's [REG] embedding
+  pca_rows: 20000        # training windows to fit the PCA
+  device: auto           # cuda if available
+  dtype: float16         # on the GPU (V100: no bfloat16)
+  batch_series: 1024     # series per forward pass (the encoder's group mask grows with its square)
+  compile: true          # torch.compile on the GPU (~1.5x faster)
+  slice_rows: 20000      # windows built at once
+  cache_rows: 6000000    # windows whose features are kept in memory (about 2.6 kB each)
 
 training:
   max_train_rows: 2000000   # random subset per task; null = all

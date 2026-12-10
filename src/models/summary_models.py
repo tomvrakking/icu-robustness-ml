@@ -43,8 +43,8 @@ class LogisticModel(Model):
     """Imputation, missing flags, standardisation, then L2 logistic regression.
 
     imputation: median_flags (default) = training median + a 0/1 "missing" column per
-    variable; median = training median only; normal = typical normal value (median for
-    variables without one) + the missing columns. See src.models.imputation.
+    variable (on its __last, or __loc for Chronos features); median = training median only;
+    normal = typical normal value (median for variables without one) + the missing columns. See src.models.imputation.
     iterative = each feature predicted from its most correlated features (IterativeImputer,
     fitted on a training subsample) + the missing columns.
     """
@@ -77,7 +77,7 @@ class LogisticModel(Model):
 
     def fit(self, X, y, X_val, y_val, patients, names, w=None, w_val=None):
         self.flag_cols = np.array([i for i, n in enumerate(names)
-                                   if n.endswith("__last") or np.isnan(X[:, i]).any()
+                                   if n.endswith(("__last", "__loc")) or np.isnan(X[:, i]).any()
                                    and "__" not in n], dtype=int)
         if self.imputation == "median":
             self.flag_cols = np.array([], dtype=int)

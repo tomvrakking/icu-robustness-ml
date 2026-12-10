@@ -1,6 +1,7 @@
-"""Train and evaluate the models on the summary features.
+"""Train and evaluate the models on the summary (or Chronos-3) features.
 
     python -m src.models.train --data data/processed/full --out data/results/full [--test]
+        [--features summary | chronos | both]
 
 Scores are on validation unless --test is given (only use it for the final results).
 Settings (C, early stopping) are chosen on `tuning_patients`, a share of the training
@@ -21,7 +22,7 @@ import yaml
 from src.config import DEFAULT_MODEL_CONFIG, load_model_config
 from src.data.dataset import Dataset, cap_rows
 from src.evaluation.metrics import evaluate, reliability
-from src.features.featurizer import Featurizer
+from src.features.featurizer import Featurizer, make_featurizer
 from src.models.registry import check_names, make_model, model_names
 
 
@@ -113,7 +114,7 @@ def run(ds: Dataset, mcfg: dict, out: Path, models: list, tasks: list, with_test
     (out / "data_config.yaml").write_text(yaml.safe_dump(ds.cfg.raw, sort_keys=False))
     seed, ev = mcfg["seed"], mcfg["evaluation"]
     weighting = mcfg.get("weighting", "none")
-    feat = Featurizer(ds, mcfg["features"], mcfg["training"]["chunk_stays"])
+    feat = make_featurizer(ds, mcfg)
     results, rel, info, curves = [], [], [], []
     for task in tasks:
         tr, tune = fit_and_tuning_rows(ds, task, mcfg, seed)
@@ -198,6 +199,8 @@ def main() -> None:
     a.add_argument("--lab-hold-hours", type=int, default=None, metavar="HOURS",
                    help="hours a lab value stays usable as the last value (0 = no limit; "
                         "default from the models config)")
+    a.add_argument("--features", choices=["summary", "chronos", "both"], default=None,
+                   help="feature set (default from the models config, features.kind)")
     a.add_argument("--seed", type=int, default=None,
                    help="changes row subsets, tuning patients and model seeds (default from config)")
     a.add_argument("--profile", default=None, help="configs/profiles/<name>.yaml, e.g. demo")
@@ -211,6 +214,8 @@ def main() -> None:
     set_lab_hold(mcfg, a.lab_hold_hours)
     if a.seed is not None:
         mcfg["seed"] = a.seed
+    if a.features:
+        mcfg["features"]["kind"] = a.features
     models = model_names(mcfg, a.models)
     try:
         check_names(mcfg, models)

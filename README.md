@@ -12,7 +12,7 @@ The project has four parts:
 3. **A comparison of models** on discrimination (AUROC, AUPRC) and on calibration (Brier score, reliability curves).
 4. **Robustness.** It measures the drop in performance when the corruptions are applied to held-out patients at increasing strength. Nothing is retrained for this test.
 
-So far there are three models: logistic regression, LightGBM and EBM (an explainable boosting machine). Recurrent networks and pretrained time-series foundation models (for example Chronos and TimesFM) are planned. New models and new corruptions plug in without changing the pipeline (see [Extend it](#extend-it)).
+So far there are three models: logistic regression, LightGBM and EBM (an explainable boosting machine). They are trained on summary features, or on features from the pretrained time-series model Chronos-3 (GPU, own environment, see [docs/pipeline.md](docs/pipeline.md#chronos-3-features)). Recurrent networks and other foundation models (for example TimesFM) are planned. New models and new corruptions plug in without changing the pipeline (see [Extend it](#extend-it)).
 
 ## Try it in 5 minutes on the open MIMIC-IV demo
 
@@ -79,7 +79,7 @@ The contract tests (`tests/test_model_contract.py`, `tests/test_corruption_contr
 ```
 configs/        data.yaml (cohort, inputs, outcomes), models.yaml, tuning.yaml, robustness.yaml, profiles/
 src/data/       raw files -> hourly table, outcome events, labels and split; dataset loader (+ get_demo, check_raw)
-src/features/   summary features per prediction hour (featurizer, lab hold)
+src/features/   summary or Chronos-3 features per prediction hour (featurizer, lab hold)
 src/models/     registry, built-in models, plugins/, train, tune
 src/corruption/ corruptions of the hourly table, plugins/
 src/evaluation/ metrics with patient bootstrap, robustness, seeds, comparisons, leakage checks

@@ -19,6 +19,7 @@ lib64/
 parts/
 sdist/
 var/
+.vscode/
 wheels/
 share/python-wheels/
 *.egg-info/
@@ -238,3 +239,4 @@ __marimo__/
 checkpoints/
 *.pt
 *.pth
+.venv-chronos/

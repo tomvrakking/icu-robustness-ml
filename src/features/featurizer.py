@@ -34,3 +34,12 @@ class Featurizer:
         null = off, the grid is returned unchanged)."""
         return hold_values(hourly, lab_hold(self.variables, self.labs,
                                             self.settings.get("grid_lab_hold_hours")))
+
+
+def make_featurizer(ds: Dataset, mcfg: dict):
+    """features.kind: summary (default), chronos or both (src.features.chronos)."""
+    kind = mcfg["features"].get("kind", "summary")
+    if kind == "summary":
+        return Featurizer(ds, mcfg["features"], mcfg["training"]["chunk_stays"])
+    from src.features.chronos import ChronosFeaturizer  # needs torch, imported only here
+    return ChronosFeaturizer(ds, mcfg, kind)
