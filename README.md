@@ -14,7 +14,7 @@ The project has four parts:
 
 So far there are three models: logistic regression, LightGBM and EBM (an explainable boosting machine). They are trained on summary features, or on features from the pretrained time-series model Chronos-3 (GPU, own environment, see [docs/pipeline.md](docs/pipeline.md#chronos-3-features)). Recurrent networks and other foundation models (for example TimesFM) are planned. New models and new corruptions plug in without changing the pipeline (see [Extend it](#extend-it)).
 
-## Try it in 5 minutes on the open MIMIC-IV demo
+## Try it on the open MIMIC-IV demo
 
 The [MIMIC-IV demo](https://physionet.org/content/mimic-iv-demo/2.2/) has 100 patients and is open access, so you don't need credentialed access. You need Python 3.10 or newer.
 
@@ -39,7 +39,7 @@ The results go to these folders:
 - `data/results/demo/`: `metrics.csv`, one folder per task and model, and `robustness/` with the curves.
 - `data/figures/results/demo/`: the result figures.
 
-With 100 patients the scores only show that the pipeline runs. They say nothing about the models. `mortality_24h` is skipped with a message because it has too few deaths. The whole demo takes 2 to 3 minutes on a laptop.
+With 100 patients the scores only show that the pipeline runs. They say nothing about the models. `mortality_24h` is skipped with a message because it has too few deaths. The computation takes 2 to 3 minutes on a laptop. With installation, tests and download, count about 10 minutes (depending on the connection).
 
 [`notebooks/walkthrough.ipynb`](notebooks/walkthrough.ipynb) walks through the same steps one at a time on the demo. It shows what each table looks like and how to add a model.
 
@@ -91,3 +91,4 @@ docs/           pipeline, configuration, data, cluster, adding a model or corrup
 ## Data and privacy
 
 MIMIC-IV is credentialed data. Never commit, upload or paste patient-level data into issues, chats or AI tools. That includes rows, single predictions, and screenshots of single stays. Aggregate results are fine. Everything under `data/` is ignored by git. [docs/data.md](docs/data.md) has the details and the citations.
+Trained models are not included, as they are derived from credentialed data. They are rebuilt with the commands above.
