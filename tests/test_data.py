@@ -342,7 +342,7 @@ def test_truncated_file_is_detected_and_never_looks_finished(mimic, tmp_path):
     from src.data.check_raw import check_files
     import hashlib
     f = mimic / "hosp/labevents.csv.gz"
-    lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} {p.relative_to(mimic)}"
+    lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} {p.relative_to(mimic).as_posix()}"
              for p in mimic.rglob("*.gz")]
     pd.DataFrame({"itemid": [1], "label": ["x"]}).to_csv(mimic / "hosp/d_labitems.csv.gz")
     f.write_bytes(f.read_bytes()[:-40])

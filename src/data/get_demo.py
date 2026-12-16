@@ -71,7 +71,7 @@ def download(dest: Path = DEST) -> Path:
         if sha256(part) != sums[name]:
             part.unlink()
             raise SystemExit(f"{name}: wrong checksum after download; run again")
-        part.rename(path)
+        part.replace(path)
         print(f"  fetched {name} ({path.stat().st_size / 1e6:.1f} MB)")
     return dest
 
