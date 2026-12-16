@@ -89,7 +89,8 @@ def test_batching_and_cache_do_not_change_the_features(data):
     assert np.array_equal(X, big(ds.hourly, ds.static, rows), equal_nan=True)  # from the cache
     chronos._CACHES.clear()
     tiny = make_featurizer(ds, config(batch_series=len(ds.variables), slice_rows=7))
-    assert np.array_equal(X, tiny(ds.hourly, ds.static, rows), equal_nan=True)
+    # equal up to float32 rounding: the PCA product depends a little on the batch size (macOS)
+    np.testing.assert_allclose(tiny(ds.hourly, ds.static, rows), X, rtol=1e-5, atol=1e-5)
     names = pd.Series(big.names)
     assert X[:, names.str.startswith("map__").to_numpy()].shape[1] == 3 + 2
     never = names.str.startswith("lactate__").to_numpy()
