@@ -92,3 +92,7 @@ docs/           pipeline, configuration, data, cluster, adding a model or corrup
 
 MIMIC-IV is credentialed data. Never commit, upload or paste patient-level data into issues, chats or AI tools. That includes rows, single predictions, and screenshots of single stays. Aggregate results are fine. Everything under `data/` is ignored by git. [docs/data.md](docs/data.md) has the details and the citations.
 Trained models are not included, as they are derived from credentialed data. They are rebuilt with the commands above.
+
+## License
+
+The code is under the [MIT License](LICENSE). MIMIC-IV is not covered by it: the data keeps its PhysioNet terms.
